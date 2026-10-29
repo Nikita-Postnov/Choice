@@ -1,0 +1,35 @@
+# Переносимая среда и пользовательские данные
+Runtime/
+Data/
+Notes/
+Passwords/
+launcher_config.json
+launcher_config*.json
+
+# Секреты и локальные настройки
+.env
+.env.*
+*.token
+*.key
+*.pem
+*.p12
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Журналы и временные файлы
+*.log
+*.tmp
+*.bak
+*.backup
+*.pyw.bak
+*.zip
+
+# Системные файлы
+.DS_Store
+Thumbs.db
+desktop.ini
