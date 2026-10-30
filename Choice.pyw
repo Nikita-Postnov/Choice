@@ -2229,7 +2229,7 @@ class FriendlyLauncher(QMainWindow):
         p.errorOccurred.connect(partial(self._on_error, rid))
 
         env = QProcessEnvironment.systemEnvironment()
-        env.insert("LAUNCHER_ROOT", str(data_dir()))
+        env.insert("LAUNCHER_ROOT", str(app_folder()))
         if is_portable_python(py):
             apply_portable_env(env)
         if autostart:
@@ -2883,7 +2883,7 @@ class FriendlyLauncher(QMainWindow):
         p.errorOccurred.connect(partial(self._on_error, rid))
 
         env = QProcessEnvironment.systemEnvironment()
-        env.insert("LAUNCHER_ROOT", str(data_dir()))
+        env.insert("LAUNCHER_ROOT", str(app_folder()))
         if is_portable_python(py):
             apply_portable_env(env)
         for k, v in self._parse_env_editor().items():
