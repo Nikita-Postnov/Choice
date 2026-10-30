@@ -1721,8 +1721,10 @@ class FriendlyLauncher(QMainWindow):
             f"color: {color}; font-size: 12px; font-weight: 600; padding-right: 8px;"
         )
         self.choice_update_indicator.setToolTip(
-            detail or "Проверка GitHub при запуске и каждые 30 минут. "
-            "Обновление устанавливается только по нажатию синей кнопки."
+            detail or (
+                "Проверка GitHub при запуске и каждые 30 минут. "
+                "Обновление устанавливается только по нажатию синей кнопки."
+            )
         )
 
     def _choice_update_check(self) -> None:
