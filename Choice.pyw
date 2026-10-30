@@ -885,15 +885,9 @@ class ManualCardsHome(QWidget):
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(12)
         heading = QHBoxLayout()
-        label_box = QVBoxLayout()
         title = QLabel("Мои приложения")
         title.setStyleSheet("font-size: 21px; font-weight: 700; color: #F3F3F3;")
-        help_label = QLabel("Карточки твоих приложений. Их можно добавлять и убирать вручную.")
-        help_label.setStyleSheet("color: #B5B5B5;")
-        help_label.setWordWrap(True)
-        label_box.addWidget(title)
-        label_box.addWidget(help_label)
-        heading.addLayout(label_box, 1)
+        heading.addWidget(title, 1)
         self.add_button = QPushButton("＋ Добавить карточку")
         self.add_button.setMinimumHeight(38)
         self.add_button.setStyleSheet(
@@ -945,9 +939,7 @@ class ManualCardsHome(QWidget):
         for col in range(4):
             self.grid.setColumnStretch(col, 0)
         if not self._paths:
-            label = QLabel(
-                "Пока нет карточек.\nНажми «＋ Добавить карточку» и выбери нужную программу."
-            )
+            label = QLabel("Нет приложений")
             label.setAlignment(Qt.AlignCenter)
             label.setWordWrap(True)
             label.setStyleSheet("color: #B9B9B9; padding: 48px 12px; font-size: 14px;")
@@ -1915,7 +1907,7 @@ class FriendlyLauncher(QMainWindow):
         ]
         self._refresh_home_cards()
         self._save_settings()
-        self.statusBar().showMessage("Карточка убрана, файл программы сохранён", 3500)
+        self.statusBar().showMessage("Карточка убрана", 3500)
 
     def _launch_home_card(self, script: str) -> None:
         if not any(str(p).casefold() == str(script).casefold() for p in self.settings.home_cards or []):
