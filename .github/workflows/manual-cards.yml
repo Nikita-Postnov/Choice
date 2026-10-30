@@ -1,0 +1,37 @@
+name: Choice manual app cards
+
+on:
+  push:
+    branches: [main, feature/manual-app-cards-20261030]
+    paths:
+      - Choice.pyw
+      - tests/test_manual_cards.py
+      - .github/workflows/manual-cards.yml
+  pull_request:
+    paths:
+      - Choice.pyw
+      - tests/test_manual_cards.py
+      - .github/workflows/manual-cards.yml
+
+jobs:
+  cards:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install GUI
+        run: python -m pip install PySide6==6.8.3 psutil
+      - name: Compile Choice.pyw
+        run: python -m py_compile Choice.pyw
+      - name: Test manual cards
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest -v tests/test_manual_cards.py
+      - name: Existing portable tests
+        run: python -m unittest discover -s tests -p 'test_portable_paths.py' -v
