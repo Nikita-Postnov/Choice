@@ -49,7 +49,11 @@ class ChoiceUpdateIndicatorTests(unittest.TestCase):
             self.window.statusBar().children().index(self.window.choice_update_indicator),
             self.window.statusBar().children().index(self.window.choice_update_button),
         )
-        self.assertEqual(self.window._choice_check_timer.interval(), 30 * 60 * 1000)
+        self.assertEqual(
+            self.window._choice_check_timer.interval(),
+            choice.CHOICE_UPDATE_CHECK_INTERVAL_MS,
+        )
+        self.assertEqual(choice.CHOICE_UPDATE_CHECK_INTERVAL_MS, 2 * 60 * 1000)
 
     def test_current_version_status(self):
         self.window._choice_update_check_finished({"available": False}, None)
@@ -58,6 +62,7 @@ class ChoiceUpdateIndicatorTests(unittest.TestCase):
             "Обновление устанавливается только по нажатию",
             self.window.choice_update_indicator.toolTip(),
         )
+        self.assertIn("каждые 2 минуты", self.window.choice_update_indicator.toolTip())
 
     def test_check_runs_in_background_without_duplicate_requests(self):
         with patch.object(choice.threading, "Thread") as worker:
@@ -69,6 +74,32 @@ class ChoiceUpdateIndicatorTests(unittest.TestCase):
         worker.return_value.start.assert_called_once()
         self.assertTrue(self.window._choice_check_busy)
         self.assertEqual(self.window.choice_update_indicator.text(), "● Проверка…")
+
+    def test_repeated_check_does_not_flicker_or_lose_current_status(self):
+        self.window._choice_update_check_finished({"available": False}, None)
+        with patch.object(choice.threading, "Thread"):
+            self.window._choice_update_check()
+        self.assertEqual(self.window.choice_update_indicator.text(), "● Актуальная версия")
+
+    def test_foreground_check_respects_throttle(self):
+        self.window._choice_check_last_started = 80
+        with (
+            patch.object(choice.time, "monotonic", return_value=100),
+            patch.object(self.window, "_choice_update_check") as check,
+        ):
+            self.window._choice_update_check_if_stale()
+        check.assert_not_called()
+        with (
+            patch.object(choice.time, "monotonic", return_value=120),
+            patch.object(self.window, "_choice_update_check") as check,
+        ):
+            self.window._choice_update_check_if_stale()
+        check.assert_called_once_with()
+
+    def test_window_activation_requests_fresh_check(self):
+        with patch.object(choice.QTimer, "singleShot") as scheduled:
+            self.window.event(choice.QEvent(choice.QEvent.WindowActivate))
+        scheduled.assert_called_once_with(0, self.window._choice_update_check_if_stale)
 
     def test_new_version_status(self):
         self.window._choice_update_check_finished({"available": True}, None)
