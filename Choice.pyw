@@ -67,6 +67,9 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QFrame,
+    QScrollArea,
+    QStyle,
     QComboBox,
     QFileDialog,
     QFormLayout,
@@ -254,7 +257,7 @@ RUNTIME_DIRNAME = "Runtime"
 PORTABLE_LOG: list[str] = []
 
 _PATH_FIELDS = ("python_executable", "scripts_folder", "last_script_path", "last_workdir")
-_LIST_FIELDS = ("autostart_scripts", "favorites")
+_LIST_FIELDS = ("autostart_scripts", "favorites", "home_cards")
 _KEYED_FIELDS = (
     "per_script_workdir", "per_script_args", "per_script_shortcut", "per_script_icon",
     "per_script_hotkey", "per_script_tags", "per_script_watchdog", "github_scripts",
@@ -574,6 +577,7 @@ class Settings:
     scan_subfolders: bool = False
     clear_output_on_start: bool = True
     favorites: list[str] | None = None
+    home_cards: list[str] | None = None
     filter_favorites_only: bool = False
     filter_tag: str = TAG_ALL
     filter_search: str = ""
@@ -619,6 +623,7 @@ class Settings:
             "scan_subfolders": self.scan_subfolders,
             "clear_output_on_start": self.clear_output_on_start,
             "favorites": self.favorites or [],
+            "home_cards": self.home_cards or [],
             "filter_favorites_only": self.filter_favorites_only,
             "filter_tag": self.filter_tag,
             "filter_search": self.filter_search,
@@ -794,6 +799,155 @@ class ChoiceGitHubSettingsDialog(QDialog):
 # ============================================================
 # Главное окно
 # ============================================================
+class ManualCardsHome(QWidget):
+    addRequested = Signal()
+    launchRequested = Signal(str)
+    removeRequested = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._paths = []
+        self._active = set()
+        self._icons = {}
+        self._columns = 0
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(12)
+        heading = QHBoxLayout()
+        label_box = QVBoxLayout()
+        title = QLabel("Мои приложения")
+        title.setStyleSheet("font-size: 21px; font-weight: 700; color: #F3F3F3;")
+        help_label = QLabel("На главной отображаются только карточки, которые ты добавил вручную.")
+        help_label.setStyleSheet("color: #B5B5B5;")
+        help_label.setWordWrap(True)
+        label_box.addWidget(title)
+        label_box.addWidget(help_label)
+        heading.addLayout(label_box, 1)
+        self.add_button = QPushButton("＋ Добавить карточку")
+        self.add_button.setMinimumHeight(38)
+        self.add_button.setStyleSheet(
+            "QPushButton { background: #463057; color: white; border: 1px solid #AD78D5;"
+            " border-radius: 7px; font-weight: 600; padding: 6px 14px; }"
+            "QPushButton:hover { background: #604077; }"
+            "QPushButton:pressed { background: #36233F; }"
+        )
+        self.add_button.clicked.connect(self.addRequested.emit)
+        heading.addWidget(self.add_button)
+        layout.addLayout(heading)
+
+        self.scroll = QScrollArea(self)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.content = QWidget()
+        self.grid = QGridLayout(self.content)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setHorizontalSpacing(12)
+        self.grid.setVerticalSpacing(12)
+        self.grid.setAlignment(Qt.AlignTop)
+        self.scroll.setWidget(self.content)
+        layout.addWidget(self.scroll, 1)
+        self._render()
+
+    def set_cards(self, paths, active, icons):
+        paths = list(paths)
+        active = set(active)
+        icons = dict(icons)
+        if paths != self._paths or active != self._active or icons != self._icons:
+            self._paths, self._active, self._icons = paths, active, icons
+            self._render()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        columns = max(1, min(4, max(1, self.width() - 40) // 260))
+        if columns != self._columns:
+            self._render()
+
+    def _render(self):
+        while self.grid.count():
+            item = self.grid.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.deleteLater()
+        self._columns = max(1, min(4, max(1, self.width() - 40) // 260))
+        for col in range(4):
+            self.grid.setColumnStretch(col, 0)
+        if not self._paths:
+            label = QLabel(
+                "Пока нет карточек.\nНажми «＋ Добавить карточку» и выбери нужную программу."
+            )
+            label.setAlignment(Qt.AlignCenter)
+            label.setWordWrap(True)
+            label.setStyleSheet("color: #B9B9B9; padding: 48px 12px; font-size: 14px;")
+            self.grid.addWidget(label, 0, 0)
+            return
+        for i, path in enumerate(self._paths):
+            self.grid.addWidget(self._make_card(path), i // self._columns, i % self._columns)
+        for col in range(self._columns):
+            self.grid.setColumnStretch(col, 1)
+
+    def _make_card(self, path):
+        found = Path(path).is_file()
+        active = path in self._active
+        tile = QFrame(self.content)
+        tile.setObjectName("ChoiceManualCard")
+        tile.setStyleSheet(
+            "QFrame#ChoiceManualCard { background: #292929; border: 1px solid #606060;"
+            " border-radius: 9px; }"
+        )
+        tile.setMinimumWidth(190)
+        tile.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        column = QVBoxLayout(tile)
+        column.setContentsMargins(14, 13, 14, 13)
+        column.setSpacing(10)
+
+        top = QHBoxLayout()
+        icon_label = QLabel(tile)
+        icon_path = self._icons.get(path, "")
+        icon = QIcon(icon_path) if icon_path and Path(icon_path).is_file() else QIcon()
+        if icon.isNull():
+            icon = tile.style().standardIcon(QStyle.SP_FileIcon)
+        icon_label.setPixmap(icon.pixmap(36, 36))
+        icon_label.setFixedSize(40, 40)
+        top.addWidget(icon_label)
+        name = QLabel(Path(path).stem, tile)
+        name.setStyleSheet("font-size: 14px; font-weight: 600; color: #FFFFFF;")
+        name.setWordWrap(True)
+        name.setToolTip(path)
+        top.addWidget(name, 1)
+        column.addLayout(top)
+
+        file_label = QLabel(Path(path).name, tile)
+        file_label.setStyleSheet("color: #AAAAAA; font-size: 11px;")
+        file_label.setToolTip(path)
+        column.addWidget(file_label)
+
+        status = QLabel(
+            "● Работает" if active else "● Доступно" if found else "● Файл не найден", tile
+        )
+        status.setStyleSheet(
+            "color: #76D3A5;" if active else
+            "color: #B8B8B8;" if found else "color: #FFA89F;"
+        )
+        column.addWidget(status)
+
+        actions = QHBoxLayout()
+        launch = QPushButton("▶ Запустить", tile)
+        launch.setEnabled(found and not active)
+        launch.setToolTip("Приложение уже работает" if active else "Запустить программу")
+        launch.clicked.connect(lambda checked=False, p=path: self.launchRequested.emit(p))
+        actions.addWidget(launch, 1)
+        remove = QPushButton("×", tile)
+        remove.setFixedWidth(35)
+        remove.setToolTip("Убрать только карточку (файл не удаляется)")
+        remove.clicked.connect(lambda checked=False, p=path: self.removeRequested.emit(p))
+        actions.addWidget(remove)
+        column.addLayout(actions)
+        return tile
+
+
 class FriendlyLauncher(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -897,6 +1051,7 @@ class FriendlyLauncher(QMainWindow):
         self._restore_previous()
         self._update_script_preview()
         self._restore_window_state()
+        self._refresh_home_cards()
         self._rebuild_hotkeys()
         for line in PORTABLE_LOG:
             self._append_output(line)
@@ -1008,6 +1163,7 @@ class FriendlyLauncher(QMainWindow):
                     pass
 
             it.setText(label)
+        self._refresh_home_cards()
 
     # ------------------------------------------------------------
     # Теги
@@ -1491,10 +1647,25 @@ class FriendlyLauncher(QMainWindow):
         central = QWidget(self)
         self.setCentralWidget(central)
         main_layout = QVBoxLayout(central)
+        main_layout.setContentsMargins(5, 5, 5, 5)
+        self.main_pages = QTabWidget(central)
+        main_layout.addWidget(self.main_pages, 1)
 
-        splitter = QSplitter(Qt.Horizontal, self)
+        self.cards_home = ManualCardsHome(self.main_pages)
+        self.cards_home.addRequested.connect(self._choose_home_card)
+        self.cards_home.launchRequested.connect(self._launch_home_card)
+        self.cards_home.removeRequested.connect(self._remove_home_card)
+        self.main_pages.addTab(self.cards_home, "Главная")
+
+        programs_page = QWidget(self.main_pages)
+        programs_layout = QVBoxLayout(programs_page)
+        programs_layout.setContentsMargins(0, 0, 0, 0)
+        self.main_pages.addTab(programs_page, "Программы и процессы")
+        self.main_pages.setCurrentWidget(self.cards_home)
+
+        splitter = QSplitter(Qt.Horizontal, programs_page)
         self.splitter = splitter
-        main_layout.addWidget(splitter, 1)
+        programs_layout.addWidget(splitter, 1)
 
         splitter.addWidget(self._build_left_panel())
         splitter.addWidget(self._build_middle_panel())
@@ -1504,6 +1675,76 @@ class FriendlyLauncher(QMainWindow):
         splitter.setStretchFactor(1, 1)
         splitter.setStretchFactor(2, 3)
         splitter.setSizes([320, 320, 760])
+
+    def _refresh_home_cards(self) -> None:
+        if not hasattr(self, "cards_home"):
+            return
+        chosen = []
+        for item in self.settings.home_cards or []:
+            if not isinstance(item, str) or not item.strip():
+                continue
+            path = str(Path(item).resolve(strict=False))
+            if path.casefold() not in {p.casefold() for p in chosen}:
+                chosen.append(path)
+        running = {
+            str(Path(info.get("script", "")).resolve(strict=False))
+            for rid, info in self.proc_info.items()
+            if rid in self.processes and self.processes[rid].state() != QProcess.NotRunning
+        }
+        self.cards_home.set_cards(chosen, running, self.settings.per_script_icon or {})
+
+    def _choose_home_card(self) -> None:
+        start = self.folder_field.text().strip() or str(app_folder())
+        if not Path(start).is_dir():
+            start = str(app_folder())
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Добавить карточку приложения", start, "Python-программы (*.py *.pyw)"
+        )
+        if path:
+            self._pin_home_card(path)
+
+    def _pin_home_card(self, script: str) -> None:
+        path = Path(script).resolve(strict=False)
+        if not path.is_file() or path.suffix.casefold() not in (".py", ".pyw"):
+            QMessageBox.warning(self, "Карточка", "Выбери существующий файл .py или .pyw.")
+            return
+        cards = list(self.settings.home_cards or [])
+        if any(str(p).casefold() == str(path).casefold() for p in cards):
+            self.main_pages.setCurrentWidget(self.cards_home)
+            self.statusBar().showMessage("Карточка уже добавлена", 3000)
+            return
+        cards.append(str(path))
+        self.settings.home_cards = cards
+        self._refresh_home_cards()
+        self._save_settings()
+        self.main_pages.setCurrentWidget(self.cards_home)
+        self.statusBar().showMessage(f"Карточка добавлена: {path.stem}", 3000)
+
+    def _remove_home_card(self, script: str) -> None:
+        removing = str(Path(script).resolve(strict=False)).casefold()
+        self.settings.home_cards = [
+            p for p in (self.settings.home_cards or [])
+            if isinstance(p, str)
+            and str(Path(p).resolve(strict=False)).casefold() != removing
+        ]
+        self._refresh_home_cards()
+        self._save_settings()
+        self.statusBar().showMessage("Карточка убрана, файл программы сохранён", 3500)
+
+    def _launch_home_card(self, script: str) -> None:
+        if not any(str(p).casefold() == str(script).casefold() for p in self.settings.home_cards or []):
+            return
+        if not Path(script).is_file():
+            QMessageBox.warning(self, "Карточка", f"Файл не найден:\n{script}")
+            self._refresh_home_cards()
+            return
+        if self._is_same_script_running(script):
+            self.statusBar().showMessage("Приложение уже запущено", 3500)
+            self._refresh_home_cards()
+            return
+        self._set_current_script(script)
+        self.run_script()
+        self._refresh_home_cards()
 
     def _build_left_panel(self) -> QWidget:
         left_panel = QWidget(self)
