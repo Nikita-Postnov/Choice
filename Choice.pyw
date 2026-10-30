@@ -1036,6 +1036,9 @@ class FriendlyLauncher(QMainWindow):
         self._allow_quit = False
         self._manually_stopped = set()
         self._psutil_procs = {}
+        self._proc_resource_cache = {}
+        self._last_resource_sample = 0.0
+        self._home_running_signature = None
         self._hotkey_shortcuts = []
         self._github_token = ""
         self._github_busy = False
@@ -1213,6 +1216,10 @@ class FriendlyLauncher(QMainWindow):
     # Аптайм / CPU / RAM в списке запущенных
     # ------------------------------------------------------------
     def _update_running_uptimes(self) -> None:
+        now = time.monotonic()
+        sample_resources = HAS_PSUTIL and now - self._last_resource_sample >= 3.0
+        if sample_resources:
+            self._last_resource_sample = now
         for i in range(self.running_list.count()):
             it = self.running_list.item(i)
             if not it:
@@ -1233,23 +1240,34 @@ class FriendlyLauncher(QMainWindow):
             label = f"#{dn} {name}  [{fmt_duration(elapsed)}]"
 
             if HAS_PSUTIL:
-                try:
-                    pid = int(p.processId())
-                    if pid > 0:
-                        if rid not in self._psutil_procs:
-                            self._psutil_procs[rid] = psutil.Process(pid)
-                            self._psutil_procs[rid].cpu_percent(interval=0)
-                        proc = self._psutil_procs[rid]
-                        mem_mb = proc.memory_info().rss / 1048576
-                        cpu = proc.cpu_percent(interval=0)
-                        label += f"  CPU:{cpu:.0f}%  RAM:{mem_mb:.0f}MB"
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
-                    self._psutil_procs.pop(rid, None)
-                except Exception:
-                    pass
+                if sample_resources or rid not in self._proc_resource_cache:
+                    try:
+                        pid = int(p.processId())
+                        if pid > 0:
+                            if rid not in self._psutil_procs:
+                                self._psutil_procs[rid] = psutil.Process(pid)
+                                self._psutil_procs[rid].cpu_percent(interval=0)
+                            proc = self._psutil_procs[rid]
+                            mem_mb = proc.memory_info().rss / 1048576
+                            cpu = proc.cpu_percent(interval=0)
+                            self._proc_resource_cache[rid] = f"  CPU:{cpu:.0f}%  RAM:{mem_mb:.0f}MB"
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        self._psutil_procs.pop(rid, None)
+                        self._proc_resource_cache.pop(rid, None)
+                    except Exception:
+                        pass
+                label += self._proc_resource_cache.get(rid, "")
 
-            it.setText(label)
-        self._refresh_home_cards()
+            if it.text() != label:
+                it.setText(label)
+
+        running_signature = frozenset(
+            rid for rid, process in self.processes.items()
+            if process and process.state() != QProcess.NotRunning
+        )
+        if running_signature != self._home_running_signature:
+            self._home_running_signature = running_signature
+            self._refresh_home_cards()
 
     # ------------------------------------------------------------
     # Теги
@@ -1499,6 +1517,7 @@ class FriendlyLauncher(QMainWindow):
         self.proc_start_time.pop(rid, None)
         self.proc_info.pop(rid, None)
         self._psutil_procs.pop(rid, None)
+        self._proc_resource_cache.pop(rid, None)
         removed = False
         for i in range(self.running_list.count()):
             it = self.running_list.item(i)
