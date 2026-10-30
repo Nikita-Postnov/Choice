@@ -808,6 +808,7 @@ class FriendlyLauncher(QMainWindow):
         self._create_main_ui()
         self._apply_selection_contrast()
         self.setStatusBar(QStatusBar(self))
+        self._add_visible_update_button()
         self._init_tray()
         QTimer.singleShot(0, self._startup_deferred)
 
@@ -1378,6 +1379,7 @@ class FriendlyLauncher(QMainWindow):
         tb = QToolBar("Главное", self)
         tb.setMovable(False)
         self.addToolBar(tb)
+        self.toolbar_choice = tb
         tb.addAction(self.action_run)
         tb.addAction(self.action_stop)
         tb.addAction(self.action_restart)
@@ -1391,13 +1393,33 @@ class FriendlyLauncher(QMainWindow):
         tb.addSeparator()
         tb.addAction(self.action_github_pull)
         tb.addAction(self.action_github_push)
-        tb.addAction(self.action_choice_update)
         tb.addSeparator()
         tb.addAction(self.action_open_folder)
         tb.addAction(self.action_open_config)
         tb.addAction(self.action_configure_editor)
         tb.addAction(self.action_clear_output)
         tb.addAction(self.action_save_log)
+
+    def _add_visible_update_button(self) -> None:
+        button = QPushButton("↓ Обновить Choice с GitHub")
+        button.setMinimumHeight(34)
+        button.setToolTip("Проверить обновление самого лаунчера Choice")
+        button.setStyleSheet("""
+            QPushButton {
+                color: #FFFFFF;
+                background-color: #195DAE;
+                border: 1px solid #83B9FF;
+                border-radius: 5px;
+                font-weight: 600;
+                padding: 5px 12px;
+            }
+            QPushButton:hover { background-color: #2876CF; }
+            QPushButton:pressed { background-color: #124B93; }
+            QPushButton:disabled { color: #AAAAAA; background-color: #444444; }
+        """)
+        button.clicked.connect(self._self_update_start)
+        self.choice_update_button = button
+        self.statusBar().addPermanentWidget(button)
 
     def _apply_selection_contrast(self) -> None:
         selection_background = QColor("#2266D4")
