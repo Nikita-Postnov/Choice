@@ -133,6 +133,8 @@ CHOICE_UPDATE_SOURCE = {
     "branch": "main",
     "path": "Choice.pyw",
 }
+CHOICE_UPDATE_CHECK_INTERVAL_MS = 2 * 60 * 1000
+CHOICE_UPDATE_FOCUS_MIN_SECONDS = 30
 
 
 # ============================================================
@@ -1045,8 +1047,10 @@ class FriendlyLauncher(QMainWindow):
         self._choice_check_signal = ChoiceGitHubSignal(self)
         self._choice_check_signal.finished.connect(self._choice_update_check_finished)
         self._choice_check_busy = False
+        self._choice_check_had_result = False
+        self._choice_check_last_started = 0.0
         self._choice_check_timer = QTimer(self)
-        self._choice_check_timer.setInterval(30 * 60 * 1000)
+        self._choice_check_timer.setInterval(CHOICE_UPDATE_CHECK_INTERVAL_MS)
         self._choice_check_timer.timeout.connect(self._choice_update_check)
         self._choice_check_timer.start()
 
@@ -1373,6 +1377,12 @@ class FriendlyLauncher(QMainWindow):
         self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
         self.raise_()
         self.activateWindow()
+        QTimer.singleShot(0, self._choice_update_check_if_stale)
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.WindowActivate and hasattr(self, "choice_update_indicator"):
+            QTimer.singleShot(0, self._choice_update_check_if_stale)
+        return super().event(event)
 
     def _tray_hide_window(self) -> None:
         self.hide()
@@ -1714,16 +1724,22 @@ class FriendlyLauncher(QMainWindow):
         )
         self.choice_update_indicator.setToolTip(
             detail or (
-                "Проверка GitHub при запуске и каждые 30 минут. "
+                "Проверка GitHub при запуске, каждые 2 минуты и при возвращении в Choice. "
                 "Обновление устанавливается только по нажатию синей кнопки."
             )
         )
+
+    def _choice_update_check_if_stale(self) -> None:
+        if time.monotonic() - self._choice_check_last_started >= CHOICE_UPDATE_FOCUS_MIN_SECONDS:
+            self._choice_update_check()
 
     def _choice_update_check(self) -> None:
         if self._choice_check_busy or self._self_update_busy:
             return
         self._choice_check_busy = True
-        self._set_choice_update_indicator("checking")
+        self._choice_check_last_started = time.monotonic()
+        if not self._choice_check_had_result:
+            self._set_choice_update_indicator("checking")
         threading.Thread(target=self._choice_update_check_worker, daemon=True).start()
 
     def _choice_update_check_worker(self) -> None:
@@ -1741,6 +1757,7 @@ class FriendlyLauncher(QMainWindow):
         self._choice_check_busy = False
         if self._self_update_busy:
             return
+        self._choice_check_had_result = True
         if problem:
             self._set_choice_update_indicator("error", str(problem))
             return
