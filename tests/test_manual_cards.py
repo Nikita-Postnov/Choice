@@ -59,10 +59,13 @@ class ManualChoiceCardsTests(unittest.TestCase):
 
     def test_manual_pin_persists_and_remains_portable(self):
         self.window._pin_home_card(str(self.script))
-        self.assertEqual(self.window.settings.home_cards, [str(self.script)])
-        self.assertEqual(self.window.cards_home._paths, [str(self.script)])
+        self.assertEqual(len(self.window.settings.home_cards), 1)
+        self.assertTrue(Path(self.window.settings.home_cards[0]).samefile(self.script))
+        self.assertEqual(len(self.window.cards_home._paths), 1)
+        self.assertTrue(Path(self.window.cards_home._paths[0]).samefile(self.script))
         saved = json.loads(self.config.read_text(encoding="utf-8"))
-        self.assertEqual(saved["home_cards"], [str(self.script)])
+        self.assertEqual(len(saved["home_cards"]), 1)
+        self.assertTrue(Path(saved["home_cards"][0]).samefile(self.script))
         self.window._pin_home_card(str(self.script))
         self.assertEqual(len(self.window.settings.home_cards), 1)
 
