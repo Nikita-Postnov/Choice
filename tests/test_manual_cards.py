@@ -10,7 +10,9 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QApplication, QTabWidget
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtWidgets import QApplication, QLabel, QTabWidget
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -136,6 +138,48 @@ class ManualChoiceCardsTests(unittest.TestCase):
             ["Screenshot.py"],
         )
         self.assertTrue(self.window.settings.home_cards_seeded)
+
+    def test_python_icon_has_blue_and_yellow_shapes(self):
+        icon = choice.python_card_icon()
+        self.assertFalse(icon.isNull())
+        img = icon.pixmap(64, 64).toImage()
+        blue = QColor("#3776AB")
+        yellow = QColor("#FFD43B")
+        colors = [img.pixelColor(x, y) for x in range(64) for y in range(64)]
+        self.assertTrue(any(pixel == blue for pixel in colors))
+        self.assertTrue(any(pixel == yellow for pixel in colors))
+
+    def test_card_displays_python_badge_and_generated_logo(self):
+        self.window._pin_home_card(str(self.script))
+        tile = self.window.cards_home._make_card(str(self.script))
+        badges = tile.findChildren(QLabel, "ChoicePythonBadge")
+        self.assertEqual(len(badges), 1)
+        self.assertEqual(badges[0].text(), "Python")
+        icons = [
+            label for label in tile.findChildren(QLabel)
+            if label.pixmap() and not label.pixmap().isNull()
+        ]
+        self.assertEqual(len(icons), 1)
+        self.assertFalse(icons[0].pixmap().isNull())
+        tile.deleteLater()
+
+    def test_user_supplied_icon_overrides_python_logo(self):
+        icon_path = self.path / "specific.png"
+        img = QPixmap(64, 64)
+        img.fill(QColor("#E020AF"))
+        self.assertTrue(img.save(str(icon_path)))
+        self.window.cards_home.set_cards(
+            [str(self.script)], set(), {str(self.script): str(icon_path)}
+        )
+        tile = self.window.cards_home._make_card(str(self.script))
+        icons = [
+            label for label in tile.findChildren(QLabel)
+            if label.pixmap() and not label.pixmap().isNull()
+        ]
+        self.assertEqual(len(icons), 1)
+        self.assertEqual(icons[0].pixmap().toImage().pixelColor(18, 18), QColor("#E020AF"))
+        self.assertEqual(tile.findChildren(QLabel, "ChoicePythonBadge")[0].text(), "Python")
+        tile.deleteLater()
 
     def test_only_python_script_types_are_allowed(self):
         invalid = self.path / "anything.txt"
