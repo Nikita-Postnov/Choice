@@ -722,6 +722,41 @@ def github_api_script(config: dict, token: str, *, updated: bytes | None = None,
     return {"commit": (result.get("commit") or {}).get("sha", "")}
 
 
+
+def choice_token_path() -> Path:
+    return Path(os.environ["LOCALAPPDATA"]) / "Choice" / "github_token.dpapi"
+
+
+def choice_token_read() -> str:
+    if os.name != "nt":
+        return ""
+    try:
+        import win32crypt
+        return win32crypt.CryptUnprotectData(choice_token_path().read_bytes(), None, None, None, 0)[1].decode("utf-8")
+    except (OSError, ImportError, ValueError):
+        return ""
+
+
+def choice_token_save(token: str) -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        import win32crypt
+        location = choice_token_path()
+        location.parent.mkdir(parents=True, exist_ok=True)
+        location.write_bytes(win32crypt.CryptProtectData(token.encode("utf-8"), "Choice GitHub", None, None, None, 0))
+        return True
+    except (OSError, ImportError, ValueError):
+        return False
+
+
+def choice_token_clear() -> None:
+    try:
+        choice_token_path().unlink(missing_ok=True)
+    except (OSError, KeyError):
+        pass
+
+
 class ChoiceGitHubSignal(QObject):
     finished = Signal(object, object)
 
@@ -2386,18 +2421,21 @@ class FriendlyLauncher(QMainWindow):
         if self._self_update_busy or self._github_busy:
             QMessageBox.information(self, "Обновление Choice", "Дождись завершения текущей операции GitHub.")
             return
-        if not self._github_token:
+        token = choice_token_read()
+        if not token:
             token, ok = QInputDialog.getText(
                 self, "GitHub · доступ",
-                "Токен GitHub с доступом Contents: Read к приватному репозиторию Choice.\\n"
-                "Токен действует только в текущем сеансе:", QLineEdit.Password)
+                "Токен GitHub с правом Contents: Read к приватному репозиторию Choice.\n"
+                "Токен будет защищён средствами Windows:", QLineEdit.Password)
             if not ok or not token.strip():
                 return
-            self._github_token = token.strip()
+            token = token.strip()
+            if not choice_token_save(token):
+                QMessageBox.warning(self, "GitHub", "Не удалось безопасно сохранить токен; потребуется повторный ввод.")
         self._self_update_busy = True
         self.action_choice_update.setEnabled(False)
         self.statusBar().showMessage("GitHub: проверяю обновление Choice…")
-        threading.Thread(target=self._self_update_worker, args=(self._github_token,), daemon=True).start()
+        threading.Thread(target=self._self_update_worker, args=(token,), daemon=True).start()
 
     def _self_update_worker(self, token: str) -> None:
         try:
@@ -2432,6 +2470,8 @@ class FriendlyLauncher(QMainWindow):
         self._self_update_busy = False
         self.action_choice_update.setEnabled(True)
         if problem:
+            if any(word in str(problem).lower() for word in ("не найден", "нет доступа")):
+                choice_token_clear()
             self._append_error("! Обновление Choice: " + problem)
             QMessageBox.warning(self, "Обновление Choice", problem)
             return
