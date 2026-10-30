@@ -83,6 +83,60 @@ class ManualChoiceCardsTests(unittest.TestCase):
         self.assertEqual(self.window.cards_home._active, {str(self.script)})
         self.assertEqual(self.window.cards_home._paths, [str(self.script)])
 
+    def test_six_cards_are_prepared_automatically_on_first_start(self):
+        expected = list(choice.DEFAULT_HOME_CARD_FILES)
+        for name in expected:
+            (self.path / name).write_text("pass\n", encoding="utf-8")
+        self.window.settings.scripts_folder = str(self.path)
+        self.window._seed_home_cards_if_needed()
+        actual = self.window.settings.home_cards
+        self.assertEqual([Path(path).name for path in actual], expected)
+        self.assertTrue(self.window.settings.home_cards_seeded)
+        self.assertEqual([Path(path).name for path in self.window.cards_home._paths], expected)
+        saved = json.loads(self.config.read_text(encoding="utf-8"))
+        self.assertTrue(saved["home_cards_seeded"])
+        self.assertEqual([Path(path).name for path in saved["home_cards"]], expected)
+
+    def test_card_removed_by_user_does_not_reappear_after_restart(self):
+        for name in choice.DEFAULT_HOME_CARD_FILES:
+            (self.path / name).write_text("pass\n", encoding="utf-8")
+        self.window.settings.scripts_folder = str(self.path)
+        self.window._seed_home_cards_if_needed()
+        path = next(p for p in self.window.settings.home_cards
+                    if Path(p).name == "Nicholas.py")
+        self.window._remove_home_card(path)
+        self.window._seed_home_cards_if_needed()
+        self.assertEqual(len(self.window.settings.home_cards), 5)
+        self.assertNotIn(path, self.window.settings.home_cards)
+        restored = choice.Settings.load(self.config)
+        self.assertTrue(restored.home_cards_seeded)
+        self.assertEqual(len(restored.home_cards), 5)
+        self.assertTrue(Path(path).is_file())
+
+    def test_existing_card_is_not_duplicated_by_initial_fill(self):
+        for name in choice.DEFAULT_HOME_CARD_FILES:
+            (self.path / name).write_text("pass\n", encoding="utf-8")
+        self.window._pin_home_card(str(self.path / "Nicholas.py"))
+        self.window.settings.scripts_folder = str(self.path)
+        self.window._seed_home_cards_if_needed()
+        self.assertEqual(len(self.window.settings.home_cards), 6)
+        self.assertEqual(
+            [Path(p).name for p in self.window.settings.home_cards].count("Nicholas.py"), 1
+        )
+
+    def test_only_existing_known_applications_are_seeded(self):
+        self.window.settings.scripts_folder = str(self.path)
+        self.window._seed_home_cards_if_needed()
+        self.assertFalse(self.window.settings.home_cards_seeded)
+        (self.path / "Screenshot.py").write_text("pass\n", encoding="utf-8")
+        (self.path / "unrelated.py").write_text("pass\n", encoding="utf-8")
+        self.window._seed_home_cards_if_needed()
+        self.assertEqual(
+            [Path(path).name for path in self.window.settings.home_cards],
+            ["Screenshot.py"],
+        )
+        self.assertTrue(self.window.settings.home_cards_seeded)
+
     def test_only_python_script_types_are_allowed(self):
         invalid = self.path / "anything.txt"
         invalid.write_text("nothing", encoding="utf-8")
