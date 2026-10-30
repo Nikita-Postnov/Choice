@@ -1997,7 +1997,8 @@ class FriendlyLauncher(QMainWindow):
         fav_only = self.fav_only_checkbox.isChecked()
         favorites = set(self.settings.favorites or [])
         autostart = set(self.settings.autostart_scripts or [])
-        current = (self._current_script_path() or "").strip()
+        selected = self.scripts_list.currentItem()
+        current = (selected.data(Qt.UserRole) or "").strip() if selected and selected.isSelected() else ""
         tag_filter = self.tag_filter_combo.currentText()
         watchdog_scripts = self.settings.per_script_watchdog or {}
 
@@ -3293,7 +3294,6 @@ class FriendlyLauncher(QMainWindow):
         last = (self.settings.last_script_path or "").strip()
         if last:
             self._set_current_script(last)
-            self._highlight_script_in_list(last)
         self._refresh_recent_list()
 
     def _open_config_file(self) -> None:
