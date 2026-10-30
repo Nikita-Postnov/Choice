@@ -2245,7 +2245,6 @@ class FriendlyLauncher(QMainWindow):
         item.setData(Qt.UserRole, rid)
         item.setToolTip(script)
         self.running_list.insertItem(0, item)
-        self.running_list.setCurrentItem(item)
         self._renumber_running_items()
 
         p.start(py, ["-u", script] + list(args))
@@ -2898,7 +2897,6 @@ class FriendlyLauncher(QMainWindow):
         item.setData(Qt.UserRole, rid)
         item.setToolTip(script)
         self.running_list.insertItem(0, item)
-        self.running_list.setCurrentItem(item)
         self._renumber_running_items()
 
         p.start(py, ["-u", script] + args)
