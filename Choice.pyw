@@ -771,6 +771,9 @@ class FriendlyLauncher(QMainWindow):
         self._github_busy = False
         self._github_signal = ChoiceGitHubSignal(self)
         self._github_signal.finished.connect(self._github_finished)
+        self._self_update_signal = ChoiceGitHubSignal(self)
+        self._self_update_signal.finished.connect(self._self_update_finished)
+        self._self_update_busy = False
 
         self.setWindowTitle(APP_TITLE)
         self.setMinimumSize(QSize(1100, 700))
@@ -1361,6 +1364,9 @@ class FriendlyLauncher(QMainWindow):
         self.action_github_settings = QAction("Настроить GitHub для скрипта", self)
         self.action_github_settings.triggered.connect(self._github_configure_current)
 
+        self.action_choice_update = QAction("Обновить Choice с GitHub", self)
+        self.action_choice_update.triggered.connect(self._self_update_start)
+
     def _create_toolbar(self) -> None:
         tb = QToolBar("Главное", self)
         tb.setMovable(False)
@@ -1378,6 +1384,7 @@ class FriendlyLauncher(QMainWindow):
         tb.addSeparator()
         tb.addAction(self.action_github_pull)
         tb.addAction(self.action_github_push)
+        tb.addAction(self.action_choice_update)
         tb.addSeparator()
         tb.addAction(self.action_open_folder)
         tb.addAction(self.action_open_config)
@@ -2307,6 +2314,95 @@ class FriendlyLauncher(QMainWindow):
         elif act == a_clear_icon:
             self._set_current_script(script)
             self._clear_icon_for_current_script()
+
+    def _self_update_start(self) -> None:
+        if self._self_update_busy or self._github_busy:
+            QMessageBox.information(self, "Обновление Choice", "Дождись завершения текущей операции GitHub.")
+            return
+        if not self._github_token:
+            token, ok = QInputDialog.getText(
+                self, "GitHub · доступ",
+                "Токен GitHub с доступом Contents: Read к приватному репозиторию Choice.\\n"
+                "Токен действует только в текущем сеансе:", QLineEdit.Password)
+            if not ok or not token.strip():
+                return
+            self._github_token = token.strip()
+        self._self_update_busy = True
+        self.action_choice_update.setEnabled(False)
+        self.statusBar().showMessage("GitHub: проверяю обновление Choice…")
+        threading.Thread(target=self._self_update_worker, args=(self._github_token,), daemon=True).start()
+
+    def _self_update_worker(self, token: str) -> None:
+        try:
+            root = app_folder()
+            target = root / "Choice.pyw"
+            if not target.is_file():
+                raise FileNotFoundError("Choice.pyw не найден рядом с лаунчером")
+            config = {"owner": "Nikita-Postnov", "repo": "Choice",
+                      "branch": "main", "path": "Choice.pyw"}
+            remote = github_api_script(config, token)
+            current = target.read_bytes()
+            if current == remote["content"]:
+                self._self_update_signal.finished.emit({"unchanged": True}, None)
+                return
+            ast.parse(remote["content"].decode("utf-8-sig"), filename="Choice.pyw")
+            helper_cfg = dict(config, path="choice_self_update.py")
+            helper = github_api_script(helper_cfg, token)["content"]
+            ast.parse(helper.decode("utf-8-sig"), filename="choice_self_update.py")
+            staging = root / "Data" / "choice_update"
+            staging.mkdir(parents=True, exist_ok=True)
+            staged_choice = staging / "Choice.next.pyw"
+            staged_helper = staging / "choice_self_update.py"
+            staged_choice.write_bytes(remote["content"])
+            staged_helper.write_bytes(helper)
+            self._self_update_signal.finished.emit({
+                "unchanged": False, "target": str(target),
+                "staged": str(staged_choice), "helper": str(staged_helper)}, None)
+        except Exception as exc:
+            self._self_update_signal.finished.emit(None, str(exc))
+
+    def _self_update_finished(self, result, problem) -> None:
+        self._self_update_busy = False
+        self.action_choice_update.setEnabled(True)
+        if problem:
+            self._append_error("! Обновление Choice: " + problem)
+            QMessageBox.warning(self, "Обновление Choice", problem)
+            return
+        if result.get("unchanged"):
+            self.statusBar().showMessage("Choice уже актуален", 5000)
+            QMessageBox.information(self, "Обновление Choice", "Установлена последняя версия Choice.")
+            return
+        answer = QMessageBox.question(
+            self, "Обновление Choice",
+            "Доступна новая версия Choice.\\n\\n"
+            "Запущенные через Choice программы будут завершены и запущены вновь "
+            "по настройкам автозапуска.\\n"
+            "Перед заменой Choice.pyw будет создана резервная копия.\\n\\n"
+            "Установить обновление и перезапустить Choice?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        root = app_folder()
+        runner = root / "Runtime" / "pythonw.exe"
+        if not runner.is_file():
+            runner = root / "Runtime" / "python.exe"
+        if not runner.is_file():
+            QMessageBox.warning(self, "Обновление Choice",
+                "Не найден Runtime/pythonw.exe или Runtime/python.exe для перезапуска.")
+            return
+        cmd = [str(runner), result["helper"], "--target", result["target"],
+               "--staged", result["staged"], "--pid", str(os.getpid()),
+               "--runner", str(runner)]
+        try:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.Popen(cmd, cwd=str(root), creationflags=flags,
+                             close_fds=True)
+        except OSError as exc:
+            QMessageBox.warning(self, "Обновление Choice",
+                                "Не удалось запустить помощник обновления: " + str(exc))
+            return
+        self._append_output("> Choice: обновление подготовлено, закрываю лаунчер")
+        self._tray_quit()
 
     def _github_configure_current(self) -> bool:
         script = self._current_script_path()
