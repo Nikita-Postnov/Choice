@@ -115,6 +115,14 @@ CONFIG_FILENAME = "launcher_config.json"
 DATA_DIRNAME = "Data"
 TAG_ALL = "— Все —"
 TAG_UNTAGGED = "— Без тегов —"
+DEFAULT_HOME_CARD_FILES = (
+    "Nicholas.py",
+    "notes_app.py",
+    "Screenshot.py",
+    "laptop_care.py",
+    "Language_indicator.py",
+    "punto_like_work_safe.py",
+)
 
 
 # ============================================================
@@ -578,6 +586,7 @@ class Settings:
     clear_output_on_start: bool = True
     favorites: list[str] | None = None
     home_cards: list[str] | None = None
+    home_cards_seeded: bool = False
     filter_favorites_only: bool = False
     filter_tag: str = TAG_ALL
     filter_search: str = ""
@@ -624,6 +633,7 @@ class Settings:
             "clear_output_on_start": self.clear_output_on_start,
             "favorites": self.favorites or [],
             "home_cards": self.home_cards or [],
+            "home_cards_seeded": bool(self.home_cards_seeded),
             "filter_favorites_only": self.filter_favorites_only,
             "filter_tag": self.filter_tag,
             "filter_search": self.filter_search,
@@ -818,7 +828,7 @@ class ManualCardsHome(QWidget):
         label_box = QVBoxLayout()
         title = QLabel("Мои приложения")
         title.setStyleSheet("font-size: 21px; font-weight: 700; color: #F3F3F3;")
-        help_label = QLabel("На главной отображаются только карточки, которые ты добавил вручную.")
+        help_label = QLabel("Карточки твоих приложений. Их можно добавлять и убирать вручную.")
         help_label.setStyleSheet("color: #B5B5B5;")
         help_label.setWordWrap(True)
         label_box.addWidget(title)
@@ -1047,6 +1057,7 @@ class FriendlyLauncher(QMainWindow):
     # Старт
     # ------------------------------------------------------------
     def _startup_deferred(self) -> None:
+        self._seed_home_cards_if_needed()
         self._refresh_script_list(save=False)
         self._restore_previous()
         self._update_script_preview()
@@ -1675,6 +1686,47 @@ class FriendlyLauncher(QMainWindow):
         splitter.setStretchFactor(1, 1)
         splitter.setStretchFactor(2, 3)
         splitter.setSizes([320, 320, 760])
+
+    def _seed_home_cards_if_needed(self) -> None:
+        if self.settings.home_cards_seeded:
+            return
+        roots = []
+        for root in (app_folder(), self.settings.scripts_folder):
+            if not root:
+                continue
+            candidate = Path(root).resolve(strict=False)
+            if candidate.is_dir() and candidate not in roots:
+                roots.append(candidate)
+        available = {}
+        for folder in roots:
+            try:
+                for file in folder.iterdir():
+                    if file.is_file() and file.suffix.casefold() in (".py", ".pyw"):
+                        available.setdefault(file.name.casefold(), str(file.resolve(strict=False)))
+            except OSError:
+                continue
+        added = []
+        existing = list(self.settings.home_cards or [])
+        seen = {
+            str(Path(path).resolve(strict=False)).casefold()
+            for path in existing if isinstance(path, str) and path.strip()
+        }
+        for name in DEFAULT_HOME_CARD_FILES:
+            path = available.get(name.casefold())
+            if not path or path.casefold() in seen:
+                continue
+            existing.append(path)
+            added.append(path)
+            seen.add(path.casefold())
+        if not added and not existing:
+            return
+        self.settings.home_cards = existing
+        self.settings.home_cards_seeded = True
+        self._refresh_home_cards()
+        self._save_settings()
+        self.statusBar().showMessage(
+            f"Главная: подготовлено {len(added)} карточек приложений", 5000
+        )
 
     def _refresh_home_cards(self) -> None:
         if not hasattr(self, "cards_home"):
