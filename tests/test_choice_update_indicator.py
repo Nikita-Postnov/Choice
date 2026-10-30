@@ -42,11 +42,9 @@ class ChoiceUpdateIndicatorTests(unittest.TestCase):
         self.window.close()
 
     def test_indicator_is_left_of_update_button(self):
-        permanent = [
-            self.window.statusBar().children()
-        ]
-        self.assertIn(self.window.choice_update_indicator, permanent)
-        self.assertIn(self.window.choice_update_button, permanent)
+        children = self.window.statusBar().children()
+        self.assertIn(self.window.choice_update_indicator, children)
+        self.assertIn(self.window.choice_update_button, children)
         self.assertLess(
             self.window.statusBar().children().index(self.window.choice_update_indicator),
             self.window.statusBar().children().index(self.window.choice_update_button),
@@ -56,6 +54,21 @@ class ChoiceUpdateIndicatorTests(unittest.TestCase):
     def test_current_version_status(self):
         self.window._choice_update_check_finished({"available": False}, None)
         self.assertEqual(self.window.choice_update_indicator.text(), "● Актуальная версия")
+        self.assertIn(
+            "Обновление устанавливается только по нажатию",
+            self.window.choice_update_indicator.toolTip(),
+        )
+
+    def test_check_runs_in_background_without_duplicate_requests(self):
+        with patch.object(choice.threading, "Thread") as worker:
+            self.window._choice_update_check()
+            self.window._choice_update_check()
+        worker.assert_called_once_with(
+            target=self.window._choice_update_check_worker, daemon=True
+        )
+        worker.return_value.start.assert_called_once()
+        self.assertTrue(self.window._choice_check_busy)
+        self.assertEqual(self.window.choice_update_indicator.text(), "● Проверка…")
 
     def test_new_version_status(self):
         self.window._choice_update_check_finished({"available": True}, None)
