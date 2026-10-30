@@ -806,6 +806,7 @@ class FriendlyLauncher(QMainWindow):
         self._create_actions()
         self._create_toolbar()
         self._create_main_ui()
+        self._apply_selection_contrast()
         self.setStatusBar(QStatusBar(self))
         self._init_tray()
         QTimer.singleShot(0, self._startup_deferred)
@@ -1397,6 +1398,38 @@ class FriendlyLauncher(QMainWindow):
         tb.addAction(self.action_configure_editor)
         tb.addAction(self.action_clear_output)
         tb.addAction(self.action_save_log)
+
+    def _apply_selection_contrast(self) -> None:
+        selection_background = QColor("#2266D4")
+        selection_foreground = QColor("#FFFFFF")
+        for widget in self.findChildren(QWidget):
+            if isinstance(widget, (QListWidget, QComboBox, QLineEdit, QPlainTextEdit)):
+                palette = widget.palette()
+                for group in (QPalette.Active, QPalette.Inactive):
+                    palette.setColor(group, QPalette.Highlight, selection_background)
+                    palette.setColor(group, QPalette.HighlightedText, selection_foreground)
+                widget.setPalette(palette)
+        self.setStyleSheet(self.styleSheet() + """
+            QListWidget::item:selected,
+            QListWidget::item:selected:!active {
+                background-color: #2266D4;
+                color: #FFFFFF;
+                border-left: 3px solid #8AC1FF;
+            }
+            QListWidget::item:selected:hover {
+                background-color: #3079ED;
+                color: #FFFFFF;
+            }
+            QComboBox QAbstractItemView::item:selected,
+            QComboBox QAbstractItemView::item:selected:!active {
+                background-color: #2266D4;
+                color: #FFFFFF;
+            }
+            QLineEdit {
+                selection-background-color: #2266D4;
+                selection-color: #FFFFFF;
+            }
+        """)
 
     def _create_main_ui(self) -> None:
         central = QWidget(self)
