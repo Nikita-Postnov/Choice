@@ -44,6 +44,7 @@ from PySide6.QtCore import (
     QProcess,
     QProcessEnvironment,
     QRegularExpression,
+    QRectF,
     QSize,
     QTimer,
     QObject,
@@ -58,6 +59,9 @@ from PySide6.QtGui import (
     QDropEvent,
     QFont,
     QIcon,
+    QPainter,
+    QPainterPath,
+    QPixmap,
     QPalette,
     QKeySequence,
     QSyntaxHighlighter,
@@ -809,6 +813,55 @@ class ChoiceGitHubSettingsDialog(QDialog):
 # ============================================================
 # Главное окно
 # ============================================================
+def python_card_icon() -> QIcon:
+    """Встроенная сине-жёлтая иконка Python без внешних ресурсов."""
+    pixmap = QPixmap(64, 64)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(Qt.NoPen)
+
+    blue = QPainterPath()
+    blue.moveTo(34, 5)
+    blue.cubicTo(45, 5, 49, 9, 49, 19)
+    blue.lineTo(49, 29)
+    blue.lineTo(32, 29)
+    blue.cubicTo(26, 29, 24, 33, 24, 39)
+    blue.lineTo(24, 41)
+    blue.lineTo(13, 41)
+    blue.cubicTo(7, 41, 4, 37, 4, 30)
+    blue.lineTo(4, 25)
+    blue.cubicTo(4, 18, 9, 15, 15, 15)
+    blue.lineTo(21, 15)
+    blue.lineTo(21, 13)
+    blue.cubicTo(21, 7, 25, 5, 34, 5)
+    blue.closeSubpath()
+    painter.fillPath(blue, QColor("#3776AB"))
+
+    yellow = QPainterPath()
+    yellow.moveTo(30, 59)
+    yellow.cubicTo(19, 59, 15, 55, 15, 45)
+    yellow.lineTo(15, 35)
+    yellow.lineTo(32, 35)
+    yellow.cubicTo(38, 35, 40, 31, 40, 25)
+    yellow.lineTo(40, 23)
+    yellow.lineTo(51, 23)
+    yellow.cubicTo(57, 23, 60, 27, 60, 34)
+    yellow.lineTo(60, 39)
+    yellow.cubicTo(60, 46, 55, 49, 49, 49)
+    yellow.lineTo(43, 49)
+    yellow.lineTo(43, 51)
+    yellow.cubicTo(43, 57, 39, 59, 30, 59)
+    yellow.closeSubpath()
+    painter.fillPath(yellow, QColor("#FFD43B"))
+
+    painter.setBrush(QColor("#FFFFFF"))
+    painter.drawEllipse(QRectF(29, 11, 4, 4))
+    painter.drawEllipse(QRectF(33, 49, 4, 4))
+    painter.end()
+    return QIcon(pixmap)
+
+
 class ManualCardsHome(QWidget):
     addRequested = Signal()
     launchRequested = Signal(str)
@@ -820,6 +873,7 @@ class ManualCardsHome(QWidget):
         self._active = set()
         self._icons = {}
         self._columns = 0
+        self._python_icon = python_card_icon()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
@@ -918,7 +972,7 @@ class ManualCardsHome(QWidget):
         icon_path = self._icons.get(path, "")
         icon = QIcon(icon_path) if icon_path and Path(icon_path).is_file() else QIcon()
         if icon.isNull():
-            icon = tile.style().standardIcon(QStyle.SP_FileIcon)
+            icon = self._python_icon
         icon_label.setPixmap(icon.pixmap(36, 36))
         icon_label.setFixedSize(40, 40)
         top.addWidget(icon_label)
@@ -932,7 +986,18 @@ class ManualCardsHome(QWidget):
         file_label = QLabel(Path(path).name, tile)
         file_label.setStyleSheet("color: #AAAAAA; font-size: 11px;")
         file_label.setToolTip(path)
-        column.addWidget(file_label)
+        file_row = QHBoxLayout()
+        file_row.addWidget(file_label, 1)
+        language_badge = QLabel("Python", tile)
+        language_badge.setObjectName("ChoicePythonBadge")
+        language_badge.setToolTip("Python-скрипт (.py / .pyw)")
+        language_badge.setStyleSheet(
+            "QLabel#ChoicePythonBadge { color: #FFD43B; background-color: #273C53;"
+            " border: 1px solid #4977A5; border-radius: 5px;"
+            " padding: 3px 6px; font-size: 10px; font-weight: 600; }"
+        )
+        file_row.addWidget(language_badge)
+        column.addLayout(file_row)
 
         status = QLabel(
             "● Работает" if active else "● Доступно" if found else "● Файл не найден", tile
