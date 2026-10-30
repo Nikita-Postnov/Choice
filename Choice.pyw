@@ -1648,15 +1648,24 @@ class FriendlyLauncher(QMainWindow):
         self.autoscroll_checkbox.stateChanged.connect(self._save_autoscroll)
         run_layout.addRow("", self.autoscroll_checkbox)
 
+        self.env_toggle = QPushButton("Переменные окружения ▸")
+        self.env_toggle.setToolTip("Показать или скрыть дополнительные параметры запуска")
+        run_layout.addRow("", self.env_toggle)
         env_group = QGroupBox("Каждая строка ключ=значение")
         env_layout = QVBoxLayout(env_group)
         self.env_editor = QPlainTextEdit()
         self.env_editor.setPlainText(self.settings.env_text or "")
         self.env_editor.textChanged.connect(lambda: self._env_save_debounce.start(500))
+        self.env_editor.setMaximumHeight(90)
         env_layout.addWidget(self.env_editor)
         run_layout.addRow(env_group)
-
-        middle_layout.addWidget(run_box)
+        env_group.setVisible(False)
+        self.env_toggle.clicked.connect(
+            lambda: (env_group.setVisible(not env_group.isVisible()),
+                     self.env_toggle.setText("Переменные окружения ▾" if env_group.isVisible()
+                                             else "Переменные окружения ▸")))
+        run_box.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        middle_layout.addWidget(run_box, 0)
 
         self.script_info_label = QLabel()
         self.script_info_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
