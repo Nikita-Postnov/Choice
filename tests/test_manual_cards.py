@@ -59,6 +59,18 @@ class ManualChoiceCardsTests(unittest.TestCase):
         self.assertEqual(self.window.cards_home._paths, [])
         self.assertEqual(self.window.scripts_list.selectedItems(), [])
 
+    def test_home_has_compact_personal_header_without_help_text(self):
+        home = self.window.cards_home
+        texts = [label.text() for label in home.findChildren(QLabel)]
+        self.assertIn("Мои приложения", texts)
+        self.assertIn("Нет приложений", texts)
+        self.assertEqual(home.add_button.text(), "＋ Добавить карточку")
+        self.assertNotIn(
+            "Карточки твоих приложений. Их можно добавлять и убирать вручную.",
+            texts,
+        )
+        self.assertFalse(any("Нажми" in text for text in texts))
+
     def test_manual_pin_persists_and_remains_portable(self):
         self.window._pin_home_card(str(self.script))
         self.assertEqual(len(self.window.settings.home_cards), 1)
