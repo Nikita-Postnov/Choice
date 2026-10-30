@@ -1722,6 +1722,7 @@ class FriendlyLauncher(QMainWindow):
             return
         self.settings.home_cards = existing
         self.settings.home_cards_seeded = True
+        self._refresh_home_cards()
         self._save_settings()
         self.statusBar().showMessage(
             f"Главная: подготовлено {len(added)} карточек приложений", 5000
