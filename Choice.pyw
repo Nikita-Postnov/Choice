@@ -574,6 +574,9 @@ class Settings:
     scan_subfolders: bool = False
     clear_output_on_start: bool = True
     favorites: list[str] | None = None
+    filter_favorites_only: bool = False
+    filter_tag: str = TAG_ALL
+    filter_search: str = ""
     autoscroll_output: bool = True
     show_errors_tab: bool = True
     per_script_workdir: dict[str, str] | None = None
@@ -616,6 +619,9 @@ class Settings:
             "scan_subfolders": self.scan_subfolders,
             "clear_output_on_start": self.clear_output_on_start,
             "favorites": self.favorites or [],
+            "filter_favorites_only": self.filter_favorites_only,
+            "filter_tag": self.filter_tag,
+            "filter_search": self.filter_search,
             "autoscroll_output": self.autoscroll_output,
             "show_errors_tab": self.show_errors_tab,
             "per_script_workdir": self.per_script_workdir or {},
@@ -1462,13 +1468,15 @@ class FriendlyLauncher(QMainWindow):
         self.tag_filter_combo.addItem(TAG_UNTAGGED)
         for t in self._all_known_tags():
             self.tag_filter_combo.addItem(t)
-        self.tag_filter_combo.currentTextChanged.connect(lambda: self._apply_filters())
+        self.tag_filter_combo.setCurrentText(self.settings.filter_tag or TAG_ALL)
+        self.tag_filter_combo.currentTextChanged.connect(self._apply_filters)
         self.tag_filter_combo.setMinimumWidth(120)
         filter_row.addWidget(QLabel("Тег:"))
         filter_row.addWidget(self.tag_filter_combo, 1)
 
         self.fav_only_checkbox = QCheckBox("★")
         self.fav_only_checkbox.setToolTip("Только избранные")
+        self.fav_only_checkbox.setChecked(bool(self.settings.filter_favorites_only))
         self.fav_only_checkbox.stateChanged.connect(self._apply_filters)
         self.fav_only_checkbox.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         filter_row.addWidget(self.fav_only_checkbox)
@@ -1478,6 +1486,7 @@ class FriendlyLauncher(QMainWindow):
         self.search_field = QLineEdit()
         self.search_field.setPlaceholderText("Поиск по имени")
         self.search_field.setClearButtonEnabled(True)
+        self.search_field.setText(self.settings.filter_search or "")
         self.search_field.textChanged.connect(self._apply_filters)
         self.search_field.returnPressed.connect(self._run_first_visible_script)
         self.search_field.setMinimumWidth(220)
@@ -1883,6 +1892,9 @@ class FriendlyLauncher(QMainWindow):
             self._save_settings()
 
     def _apply_filters(self) -> None:
+        self.settings.filter_favorites_only = self.fav_only_checkbox.isChecked()
+        self.settings.filter_tag = self.tag_filter_combo.currentText() or TAG_ALL
+        self.settings.filter_search = self.search_field.text()
         q = (self.search_field.text() or "").strip().lower()
         fav_only = self.fav_only_checkbox.isChecked()
         favorites = set(self.settings.favorites or [])
