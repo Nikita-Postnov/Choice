@@ -1,0 +1,131 @@
+import importlib.machinery
+import importlib.util
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "Choice.pyw"
+loader = importlib.machinery.SourceFileLoader("choice_update_indicator_test", str(SOURCE))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+choice = importlib.util.module_from_spec(spec)
+import sys
+sys.modules[spec.name] = choice
+loader.exec_module(choice)
+
+
+class ChoiceUpdateIndicatorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.config = self.root / "Data" / "launcher_config.json"
+        self.config.parent.mkdir()
+        self.config_patch = patch.object(choice, "config_file", return_value=self.config)
+        self.config_patch.start()
+        self.addCleanup(self.config_patch.stop)
+        self.window = choice.FriendlyLauncher()
+        self.addCleanup(self._close_window)
+
+    def _close_window(self):
+        self.window._allow_quit = True
+        self.window.close()
+
+    def test_indicator_is_left_of_update_button(self):
+        permanent = [
+            self.window.statusBar().children()
+        ]
+        self.assertIn(self.window.choice_update_indicator, permanent)
+        self.assertIn(self.window.choice_update_button, permanent)
+        self.assertLess(
+            self.window.statusBar().children().index(self.window.choice_update_indicator),
+            self.window.statusBar().children().index(self.window.choice_update_button),
+        )
+        self.assertEqual(self.window._choice_check_timer.interval(), 30 * 60 * 1000)
+
+    def test_current_version_status(self):
+        self.window._choice_update_check_finished({"available": False}, None)
+        self.assertEqual(self.window.choice_update_indicator.text(), "● Актуальная версия")
+
+    def test_new_version_status(self):
+        self.window._choice_update_check_finished({"available": True}, None)
+        self.assertEqual(self.window.choice_update_indicator.text(), "● Есть обновление")
+
+    def test_error_does_not_claim_up_to_date(self):
+        self.window._choice_update_check_finished(None, "Не удалось подключиться")
+        self.assertEqual(self.window.choice_update_indicator.text(), "● Не удалось проверить")
+        self.assertIn("Не удалось подключиться", self.window.choice_update_indicator.toolTip())
+
+    def test_check_uses_existing_token_and_compares_remote_bytes(self):
+        local_file = self.root / "Choice.pyw"
+        local_file.write_bytes(b"old")
+        with (
+            patch.object(choice, "app_folder", return_value=self.root),
+            patch.object(choice, "choice_token_read", return_value="saved-token") as token,
+            patch.object(choice, "github_api_script", return_value={"content": b"new"}) as github,
+            patch.object(choice.QMessageBox, "information") as modal,
+        ):
+            self.window._choice_check_busy = True
+            self.window._choice_update_check_worker()
+        token.assert_called_once_with()
+        github.assert_called_once_with(choice.CHOICE_UPDATE_SOURCE, "saved-token")
+        modal.assert_not_called()
+        self.assertEqual(self.window.choice_update_indicator.text(), "● Есть обновление")
+
+    def test_check_same_content_reports_current(self):
+        (self.root / "Choice.pyw").write_bytes(b"same")
+        with (
+            patch.object(choice, "app_folder", return_value=self.root),
+            patch.object(choice, "choice_token_read", return_value=""),
+            patch.object(choice, "github_api_script", return_value={"content": b"same"}),
+        ):
+            self.window._choice_check_busy = True
+            self.window._choice_update_check_worker()
+        self.assertEqual(self.window.choice_update_indicator.text(), "● Актуальная версия")
+
+    def test_network_error_is_non_modal(self):
+        (self.root / "Choice.pyw").write_bytes(b"same")
+        with (
+            patch.object(choice, "app_folder", return_value=self.root),
+            patch.object(choice, "choice_token_read", return_value=""),
+            patch.object(choice, "github_api_script", side_effect=ConnectionError("offline")),
+            patch.object(choice.QMessageBox, "warning") as warning,
+        ):
+            self.window._choice_check_busy = True
+            self.window._choice_update_check_worker()
+        warning.assert_not_called()
+        self.assertEqual(self.window.choice_update_indicator.text(), "● Не удалось проверить")
+
+    def test_background_check_cannot_override_manual_update(self):
+        self.window._self_update_busy = True
+        self.window._set_choice_update_indicator("updating")
+        self.window._choice_update_check_finished({"available": False}, None)
+        self.assertEqual(self.window.choice_update_indicator.text(), "● Проверка обновления…")
+
+    def test_manual_update_result_refreshes_status_and_button(self):
+        self.window._self_update_busy = True
+        self.window.choice_update_button.setEnabled(False)
+        with patch.object(choice.QMessageBox, "information"):
+            self.window._self_update_finished({"unchanged": True}, None)
+        self.assertTrue(self.window.choice_update_button.isEnabled())
+        self.assertEqual(self.window.choice_update_indicator.text(), "● Актуальная версия")
+
+    def test_declined_update_keeps_available_status(self):
+        self.window._self_update_busy = True
+        with patch.object(choice.QMessageBox, "question", return_value=QMessageBox.No):
+            self.window._self_update_finished({"unchanged": False}, None)
+        self.assertEqual(self.window.choice_update_indicator.text(), "● Есть обновление")
+
+
+if __name__ == "__main__":
+    unittest.main()
