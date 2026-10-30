@@ -127,6 +127,12 @@ DEFAULT_HOME_CARD_FILES = (
     "Language_indicator.py",
     "punto_like_work_safe.py",
 )
+CHOICE_UPDATE_SOURCE = {
+    "owner": "Nikita-Postnov",
+    "repo": "Choice",
+    "branch": "main",
+    "path": "Choice.pyw",
+}
 
 
 # ============================================================
@@ -1044,6 +1050,13 @@ class FriendlyLauncher(QMainWindow):
         self._self_update_signal = ChoiceGitHubSignal(self)
         self._self_update_signal.finished.connect(self._self_update_finished)
         self._self_update_busy = False
+        self._choice_check_signal = ChoiceGitHubSignal(self)
+        self._choice_check_signal.finished.connect(self._choice_update_check_finished)
+        self._choice_check_busy = False
+        self._choice_check_timer = QTimer(self)
+        self._choice_check_timer.setInterval(30 * 60 * 1000)
+        self._choice_check_timer.timeout.connect(self._choice_update_check)
+        self._choice_check_timer.start()
 
         self.setWindowTitle(APP_TITLE)
         self.setMinimumSize(QSize(1100, 700))
@@ -1075,6 +1088,7 @@ class FriendlyLauncher(QMainWindow):
         self._add_visible_update_button()
         self._init_tray()
         QTimer.singleShot(0, self._startup_deferred)
+        QTimer.singleShot(1000, self._choice_update_check)
 
     # ------------------------------------------------------------
     # Drag & drop .py
@@ -1667,6 +1681,12 @@ class FriendlyLauncher(QMainWindow):
 
 
     def _add_visible_update_button(self) -> None:
+        self.choice_update_indicator = QLabel(self)
+        self.choice_update_indicator.setMinimumWidth(172)
+        self.choice_update_indicator.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._set_choice_update_indicator("checking")
+        self.statusBar().addPermanentWidget(self.choice_update_indicator)
+
         button = QPushButton("↓ Обновить Choice с GitHub")
         button.setMinimumHeight(34)
         button.setToolTip("Проверить обновление самого лаунчера Choice")
@@ -1686,6 +1706,53 @@ class FriendlyLauncher(QMainWindow):
         button.clicked.connect(self._self_update_start)
         self.choice_update_button = button
         self.statusBar().addPermanentWidget(button)
+
+    def _set_choice_update_indicator(self, state: str, detail: str = "") -> None:
+        statuses = {
+            "checking": ("● Проверка…", "#C4C4C4"),
+            "current": ("● Актуальная версия", "#79DFA8"),
+            "available": ("● Есть обновление", "#FFD166"),
+            "error": ("● Не удалось проверить", "#FFA6A6"),
+            "updating": ("● Проверка обновления…", "#B4D7FF"),
+        }
+        message, color = statuses.get(state, statuses["error"])
+        self.choice_update_indicator.setText(message)
+        self.choice_update_indicator.setStyleSheet(
+            f"color: {color}; font-size: 12px; font-weight: 600; padding-right: 8px;"
+        )
+        self.choice_update_indicator.setToolTip(
+            detail or "Проверка GitHub при запуске и каждые 30 минут. "
+            "Обновление устанавливается только по нажатию синей кнопки."
+        )
+
+    def _choice_update_check(self) -> None:
+        if self._choice_check_busy or self._self_update_busy:
+            return
+        self._choice_check_busy = True
+        self._set_choice_update_indicator("checking")
+        threading.Thread(target=self._choice_update_check_worker, daemon=True).start()
+
+    def _choice_update_check_worker(self) -> None:
+        try:
+            target = app_folder() / "Choice.pyw"
+            if not target.is_file():
+                raise FileNotFoundError("Локальный файл Choice.pyw не найден")
+            remote = github_api_script(CHOICE_UPDATE_SOURCE, choice_token_read())
+            available = target.read_bytes() != remote["content"]
+            self._choice_check_signal.finished.emit({"available": available}, None)
+        except Exception as exc:
+            self._choice_check_signal.finished.emit(None, str(exc))
+
+    def _choice_update_check_finished(self, result, problem) -> None:
+        self._choice_check_busy = False
+        if self._self_update_busy:
+            return
+        if problem:
+            self._set_choice_update_indicator("error", str(problem))
+            return
+        self._set_choice_update_indicator(
+            "available" if result["available"] else "current"
+        )
 
     def _apply_selection_contrast(self) -> None:
         selection_background = QColor("#2266D4")
@@ -2800,6 +2867,8 @@ class FriendlyLauncher(QMainWindow):
                 QMessageBox.warning(self, "GitHub", "Не удалось безопасно сохранить токен; потребуется повторный ввод.")
         self._self_update_busy = True
         self.action_choice_update.setEnabled(False)
+        self.choice_update_button.setEnabled(False)
+        self._set_choice_update_indicator("updating")
         self.statusBar().showMessage("GitHub: проверяю обновление Choice…")
         threading.Thread(target=self._self_update_worker, args=(token,), daemon=True).start()
 
@@ -2809,8 +2878,7 @@ class FriendlyLauncher(QMainWindow):
             target = root / "Choice.pyw"
             if not target.is_file():
                 raise FileNotFoundError("Choice.pyw не найден рядом с лаунчером")
-            config = {"owner": "Nikita-Postnov", "repo": "Choice",
-                      "branch": "main", "path": "Choice.pyw"}
+            config = CHOICE_UPDATE_SOURCE
             remote = github_api_script(config, token)
             current = target.read_bytes()
             if current == remote["content"]:
@@ -2835,16 +2903,20 @@ class FriendlyLauncher(QMainWindow):
     def _self_update_finished(self, result, problem) -> None:
         self._self_update_busy = False
         self.action_choice_update.setEnabled(True)
+        self.choice_update_button.setEnabled(True)
         if problem:
+            self._set_choice_update_indicator("error", str(problem))
             if any(word in str(problem).lower() for word in ("не найден", "нет доступа")):
                 choice_token_clear()
             self._append_error("! Обновление Choice: " + problem)
             QMessageBox.warning(self, "Обновление Choice", problem)
             return
         if result.get("unchanged"):
+            self._set_choice_update_indicator("current")
             self.statusBar().showMessage("Choice уже актуален", 5000)
             QMessageBox.information(self, "Обновление Choice", "Установлена последняя версия Choice.")
             return
+        self._set_choice_update_indicator("available")
         answer = QMessageBox.question(
             self, "Обновление Choice",
             "Доступна новая версия Choice.\\n\\n"
