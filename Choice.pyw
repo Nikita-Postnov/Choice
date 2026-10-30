@@ -1424,8 +1424,6 @@ class FriendlyLauncher(QMainWindow):
         github_bar = QToolBar("GitHub и инструменты", self)
         github_bar.setMovable(False)
         self.addToolBar(github_bar)
-        github_bar.addAction(self.action_choice_update)
-        github_bar.addSeparator()
         github_bar.addAction(self.action_github_pull)
         github_bar.addAction(self.action_github_push)
         github_bar.addSeparator()
@@ -1435,21 +1433,6 @@ class FriendlyLauncher(QMainWindow):
         github_bar.addAction(self.action_clear_output)
         github_bar.addAction(self.action_save_log)
 
-        update_widget = github_bar.widgetForAction(self.action_choice_update)
-        if update_widget is not None:
-            update_widget.setMinimumHeight(32)
-            update_widget.setStyleSheet("""
-                QToolButton {
-                    color: #FFFFFF;
-                    background: #195DAE;
-                    border: 2px solid #8AC1FF;
-                    border-radius: 5px;
-                    font-weight: bold;
-                    padding: 4px 10px;
-                }
-                QToolButton:hover { background: #2876CF; }
-                QToolButton:pressed { background: #124B93; }
-            """)
 
     def _add_visible_update_button(self) -> None:
         button = QPushButton("↓ Обновить Choice с GitHub")
