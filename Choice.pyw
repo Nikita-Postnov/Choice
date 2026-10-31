@@ -1415,7 +1415,7 @@ class FriendlyLauncher(QMainWindow):
         self._update_script_preview()
         self._restore_window_state()
         self._refresh_home_cards()
-        self.cards_home.select_card(self.settings.last_script_path, notify=False)
+        self.cards_home.select_card("", notify=False)
         self._update_toolbar_selection()
         self._rebuild_hotkeys()
         for line in PORTABLE_LOG:
