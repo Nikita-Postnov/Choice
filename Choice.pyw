@@ -139,6 +139,112 @@ CHOICE_UPDATE_FOCUS_MIN_SECONDS = 30
 
 
 # ============================================================
+# Тема NP: тёмный фон, фиолетовый акцент, зелёные статусы
+# ============================================================
+NP = {
+    "bg": "#16141f",          # окно
+    "base": "#1d1a29",        # поля ввода, списки, вывод
+    "surface": "#221f30",     # карточки, панели
+    "surface_hi": "#2b273d",  # наведение
+    "border": "#3a3452",
+    "text": "#ece9f5",
+    "muted": "#a59fba",
+    "faint": "#6f6887",
+    "accent": "#a855f7",      # кнопки, выделение
+    "accent_hi": "#c084fc",
+    "accent_lo": "#3b2556",
+    "neon": "#d10ff7",        # рамки фокуса, свечение — как полоса прогресса на обоях
+    "select": "#6d28d9",
+    "green": "#4ade80",
+    "amber": "#fbbf24",
+    "red": "#f87171",
+    "cyan": "#22d3ee",
+}
+
+
+def np_stylesheet() -> str:
+    c = NP
+    return f"""
+    QToolTip {{ color: {c["text"]}; background: {c["surface"]}; border: 1px solid {c["neon"]};
+               padding: 4px 6px; border-radius: 4px; }}
+    QToolBar {{ background: {c["bg"]}; border: none; border-bottom: 1px solid {c["border"]}; spacing: 2px; padding: 2px; }}
+    QToolBar::separator {{ background: {c["border"]}; width: 1px; margin: 6px 4px; }}
+    QToolButton {{ color: {c["text"]}; background: transparent; border: 1px solid transparent;
+                  border-radius: 6px; padding: 4px 8px; }}
+    QToolButton:hover {{ background: {c["surface_hi"]}; border-color: {c["border"]}; }}
+    QToolButton:pressed, QToolButton:checked {{ background: {c["accent_lo"]}; border-color: {c["accent"]}; }}
+    QToolButton:disabled {{ color: {c["faint"]}; }}
+    QPushButton {{ color: {c["text"]}; background: {c["surface"]}; border: 1px solid {c["border"]};
+                  border-radius: 6px; padding: 5px 12px; }}
+    QPushButton:hover {{ background: {c["surface_hi"]}; border-color: {c["accent"]}; }}
+    QPushButton:pressed {{ background: {c["accent_lo"]}; }}
+    QPushButton:focus {{ border-color: {c["neon"]}; }}
+    QPushButton:disabled {{ color: {c["faint"]}; background: {c["base"]}; border-color: {c["base"]}; }}
+    QLineEdit, QComboBox, QPlainTextEdit, QListWidget {{
+        color: {c["text"]}; background: {c["base"]}; border: 1px solid {c["border"]}; border-radius: 6px;
+        selection-background-color: {c["select"]}; selection-color: #ffffff; }}
+    QLineEdit, QComboBox {{ padding: 3px 6px; }}
+    QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QListWidget:focus {{ border-color: {c["neon"]}; }}
+    QComboBox::drop-down {{ border: none; width: 20px; }}
+    QComboBox QAbstractItemView {{ background: {c["surface"]}; border: 1px solid {c["border"]};
+                                   selection-background-color: {c["select"]}; }}
+    QListWidget::item {{ padding: 2px 4px; border-radius: 4px; }}
+    QListWidget::item:hover {{ background: {c["surface_hi"]}; }}
+    QListWidget::item:selected, QListWidget::item:selected:!active {{
+        background: {c["select"]}; color: #ffffff; border-left: 3px solid {c["neon"]}; }}
+    QGroupBox {{ border: 1px solid {c["border"]}; border-radius: 8px; margin-top: 14px; padding-top: 6px; }}
+    QGroupBox::title {{ subcontrol-origin: margin; left: 10px; padding: 0 4px; color: {c["muted"]}; }}
+    QTabWidget::pane {{ border: 1px solid {c["border"]}; border-radius: 8px; top: -1px; background: {c["bg"]}; }}
+    QTabBar::tab {{ color: {c["muted"]}; background: transparent; border: 1px solid transparent;
+                   border-bottom: 2px solid transparent; padding: 6px 14px; margin-right: 2px; }}
+    QTabBar::tab:hover {{ color: {c["text"]}; background: {c["surface"]}; }}
+    QTabBar::tab:selected {{ color: {c["text"]}; background: {c["surface"]}; border-color: {c["border"]};
+                            border-bottom: 2px solid {c["neon"]}; border-top-left-radius: 6px;
+                            border-top-right-radius: 6px; }}
+    QCheckBox::indicator {{ width: 15px; height: 15px; border: 1px solid {c["border"]};
+                           border-radius: 4px; background: {c["base"]}; }}
+    QCheckBox::indicator:hover {{ border-color: {c["accent"]}; }}
+    QCheckBox::indicator:checked {{ background: {c["accent"]}; border-color: {c["accent_hi"]}; }}
+    QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
+    QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
+    QScrollBar::handle {{ background: {c["border"]}; border-radius: 4px; min-height: 24px; min-width: 24px; }}
+    QScrollBar::handle:hover {{ background: {c["accent"]}; }}
+    QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
+    QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+    QMenu {{ background: {c["surface"]}; color: {c["text"]}; border: 1px solid {c["border"]};
+            border-radius: 6px; padding: 4px; }}
+    QMenu::item {{ padding: 5px 18px; border-radius: 4px; }}
+    QMenu::item:selected {{ background: {c["select"]}; color: #ffffff; }}
+    QMenu::separator {{ height: 1px; background: {c["border"]}; margin: 4px 6px; }}
+    QStatusBar {{ background: {c["bg"]}; border-top: 1px solid {c["border"]}; color: {c["muted"]}; }}
+    QSplitter::handle {{ background: {c["bg"]}; }}
+    QSplitter::handle:hover {{ background: {c["accent_lo"]}; }}
+    QDialog, QMessageBox, QInputDialog {{ background: {c["bg"]}; }}
+    """
+
+
+def apply_np_theme(app) -> None:
+    """Палитра и стиль NP для всего приложения (не зависит от системной темы)."""
+    c = NP
+    palette = QPalette()
+    roles = {
+        QPalette.Window: c["bg"], QPalette.WindowText: c["text"],
+        QPalette.Base: c["base"], QPalette.AlternateBase: c["surface"],
+        QPalette.Text: c["text"], QPalette.Button: c["surface"], QPalette.ButtonText: c["text"],
+        QPalette.ToolTipBase: c["surface"], QPalette.ToolTipText: c["text"],
+        QPalette.Highlight: c["select"], QPalette.HighlightedText: "#ffffff",
+        QPalette.PlaceholderText: c["faint"], QPalette.Link: c["accent_hi"],
+        QPalette.BrightText: c["red"],
+    }
+    for role, color in roles.items():
+        palette.setColor(role, QColor(color))
+    for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
+        palette.setColor(QPalette.Disabled, role, QColor(c["faint"]))
+    app.setPalette(palette)
+    app.setStyleSheet(np_stylesheet())
+
+
+# ============================================================
 # Пути и утилиты
 # ============================================================
 def app_folder() -> Path:
@@ -675,6 +781,7 @@ class Settings:
     env_text: str = ""
     window_geometry_b64: str = ""
     splitter_state_b64: str = ""
+    ui_theme: str = "np"            # "np" — тёмная тема NP, "system" — системные цвета
 
     @staticmethod
     def load(path: Path) -> "Settings":
@@ -722,6 +829,7 @@ class Settings:
             "env_text": self.env_text,
             "window_geometry_b64": self.window_geometry_b64,
             "splitter_state_b64": self.splitter_state_b64,
+            "ui_theme": self.ui_theme,
         }
         data = portable_dump(data)
         # Через временный файл: оборванная запись не испортит конфиг.
@@ -992,15 +1100,15 @@ class ManualCardsHome(QWidget):
         layout.setSpacing(12)
         heading = QHBoxLayout()
         title = QLabel("Мои приложения")
-        title.setStyleSheet("font-size: 21px; font-weight: 700; color: #F3F3F3;")
+        title.setStyleSheet(f"font-size: 21px; font-weight: 700; color: {NP['text']};")
         heading.addWidget(title, 1)
         self.add_button = QPushButton("＋ Добавить карточку")
         self.add_button.setMinimumHeight(38)
         self.add_button.setStyleSheet(
-            "QPushButton { background: #463057; color: white; border: 1px solid #AD78D5;"
-            " border-radius: 7px; font-weight: 600; padding: 6px 14px; }"
-            "QPushButton:hover { background: #604077; }"
-            "QPushButton:pressed { background: #36233F; }"
+            f"QPushButton {{ background: {NP['accent_lo']}; color: white; border: 1px solid {NP['neon']};"
+            " border-radius: 8px; font-weight: 600; padding: 6px 14px; }"
+            "QPushButton:hover { background: #55307d; }"
+            "QPushButton:pressed { background: #2a1840; }"
         )
         self.add_button.clicked.connect(self.addRequested.emit)
         heading.addWidget(self.add_button)
@@ -1048,7 +1156,7 @@ class ManualCardsHome(QWidget):
             label = QLabel("Нет приложений")
             label.setAlignment(Qt.AlignCenter)
             label.setWordWrap(True)
-            label.setStyleSheet("color: #B9B9B9; padding: 48px 12px; font-size: 14px;")
+            label.setStyleSheet(f"color: {NP['muted']}; padding: 48px 12px; font-size: 14px;")
             self.grid.addWidget(label, 0, 0)
             return
         for i, path in enumerate(self._paths):
@@ -1061,9 +1169,11 @@ class ManualCardsHome(QWidget):
         active = path in self._active
         tile = QFrame(self.content)
         tile.setObjectName("ChoiceManualCard")
+        border = NP["green"] if active else NP["border"]
         tile.setStyleSheet(
-            "QFrame#ChoiceManualCard { background: #292929; border: 1px solid #606060;"
-            " border-radius: 9px; }"
+            f"QFrame#ChoiceManualCard {{ background: {NP['surface']}; border: 1px solid {border};"
+            " border-radius: 10px; }"
+            f"QFrame#ChoiceManualCard:hover {{ border-color: {NP['neon']}; }}"
         )
         tile.setMinimumWidth(190)
         tile.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -1081,14 +1191,14 @@ class ManualCardsHome(QWidget):
         icon_label.setFixedSize(40, 40)
         top.addWidget(icon_label)
         name = QLabel(Path(path).stem, tile)
-        name.setStyleSheet("font-size: 14px; font-weight: 600; color: #FFFFFF;")
+        name.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {NP['text']}; border: none;")
         name.setWordWrap(True)
         name.setToolTip(path)
         top.addWidget(name, 1)
         column.addLayout(top)
 
         file_label = QLabel(Path(path).name, tile)
-        file_label.setStyleSheet("color: #AAAAAA; font-size: 11px;")
+        file_label.setStyleSheet(f"color: {NP['muted']}; font-size: 11px; border: none;")
         file_label.setToolTip(path)
         file_row = QHBoxLayout()
         file_row.addWidget(file_label, 1)
@@ -1096,8 +1206,8 @@ class ManualCardsHome(QWidget):
         language_badge.setObjectName("ChoicePythonBadge")
         language_badge.setToolTip("Python-скрипт (.py / .pyw)")
         language_badge.setStyleSheet(
-            "QLabel#ChoicePythonBadge { color: #FFD43B; background-color: #273C53;"
-            " border: 1px solid #4977A5; border-radius: 5px;"
+            f"QLabel#ChoicePythonBadge {{ color: {NP['accent_hi']}; background-color: {NP['accent_lo']};"
+            f" border: 1px solid {NP['accent']}; border-radius: 5px;"
             " padding: 3px 6px; font-size: 10px; font-weight: 600; }"
         )
         file_row.addWidget(language_badge)
@@ -1107,8 +1217,7 @@ class ManualCardsHome(QWidget):
             "● Работает" if active else "● Доступно" if found else "● Файл не найден", tile
         )
         status.setStyleSheet(
-            "color: #76D3A5;" if active else
-            "color: #B8B8B8;" if found else "color: #FFA89F;"
+            f"color: {NP['green'] if active else NP['muted'] if found else NP['red']}; border: none;"
         )
         column.addWidget(status)
 
@@ -1814,18 +1923,18 @@ class FriendlyLauncher(QMainWindow):
         button = QPushButton("↓ Обновить Choice с GitHub")
         button.setMinimumHeight(34)
         button.setToolTip("Проверить обновление самого лаунчера Choice")
-        button.setStyleSheet("""
-            QPushButton {
+        button.setStyleSheet(f"""
+            QPushButton {{
                 color: #FFFFFF;
-                background-color: #195DAE;
-                border: 1px solid #83B9FF;
-                border-radius: 5px;
+                background-color: {NP["accent_lo"]};
+                border: 1px solid {NP["neon"]};
+                border-radius: 6px;
                 font-weight: 600;
                 padding: 5px 12px;
-            }
-            QPushButton:hover { background-color: #2876CF; }
-            QPushButton:pressed { background-color: #124B93; }
-            QPushButton:disabled { color: #AAAAAA; background-color: #444444; }
+            }}
+            QPushButton:hover {{ background-color: #55307d; }}
+            QPushButton:pressed {{ background-color: #2a1840; }}
+            QPushButton:disabled {{ color: {NP["faint"]}; background-color: {NP["base"]}; border-color: {NP["border"]}; }}
         """)
         button.clicked.connect(self._self_update_start)
         self.choice_update_button = button
@@ -1833,11 +1942,11 @@ class FriendlyLauncher(QMainWindow):
 
     def _set_choice_update_indicator(self, state: str, detail: str = "") -> None:
         statuses = {
-            "checking": ("● Проверка…", "#C4C4C4"),
-            "current": ("● Актуальная версия", "#79DFA8"),
-            "available": ("● Есть обновление", "#FFD166"),
-            "error": ("● Не удалось проверить", "#FFA6A6"),
-            "updating": ("● Проверка обновления…", "#B4D7FF"),
+            "checking": ("● Проверка…", NP["muted"]),
+            "current": ("● Актуальная версия", NP["green"]),
+            "available": ("● Есть обновление", NP["amber"]),
+            "error": ("● Не удалось проверить", NP["red"]),
+            "updating": ("● Проверка обновления…", NP["accent_hi"]),
         }
         message, color = statuses.get(state, statuses["error"])
         self.choice_update_indicator.setText(message)
@@ -1847,7 +1956,7 @@ class FriendlyLauncher(QMainWindow):
         self.choice_update_indicator.setToolTip(
             detail or (
                 "Проверка GitHub при запуске, каждые 2 минуты и при возвращении в Choice. "
-                "Обновление устанавливается только по нажатию синей кнопки."
+                "Обновление устанавливается только по нажатию кнопки «Обновить Choice с GitHub»."
             )
         )
 
@@ -1888,7 +1997,7 @@ class FriendlyLauncher(QMainWindow):
         )
 
     def _apply_selection_contrast(self) -> None:
-        selection_background = QColor("#2266D4")
+        selection_background = QColor(NP["select"])
         selection_foreground = QColor("#FFFFFF")
         for widget in self.findChildren(QWidget):
             if isinstance(widget, (QListWidget, QComboBox, QLineEdit, QPlainTextEdit)):
@@ -1897,27 +2006,6 @@ class FriendlyLauncher(QMainWindow):
                     palette.setColor(group, QPalette.Highlight, selection_background)
                     palette.setColor(group, QPalette.HighlightedText, selection_foreground)
                 widget.setPalette(palette)
-        self.setStyleSheet(self.styleSheet() + """
-            QListWidget::item:selected,
-            QListWidget::item:selected:!active {
-                background-color: #2266D4;
-                color: #FFFFFF;
-                border-left: 3px solid #8AC1FF;
-            }
-            QListWidget::item:selected:hover {
-                background-color: #3079ED;
-                color: #FFFFFF;
-            }
-            QComboBox QAbstractItemView::item:selected,
-            QComboBox QAbstractItemView::item:selected:!active {
-                background-color: #2266D4;
-                color: #FFFFFF;
-            }
-            QLineEdit {
-                selection-background-color: #2266D4;
-                selection-color: #FFFFFF;
-            }
-        """)
 
     def _create_main_ui(self) -> None:
         central = QWidget(self)
@@ -2149,7 +2237,7 @@ class FriendlyLauncher(QMainWindow):
 
         # Подсказка drag & drop
         drop_hint = QLabel("💡 Перетащи .py файлы сюда")
-        drop_hint.setStyleSheet("color: #888; font-size: 11px;")
+        drop_hint.setStyleSheet(f"color: {NP['faint']}; font-size: 11px;")
         drop_hint.setAlignment(Qt.AlignCenter)
         selection_layout.addWidget(drop_hint)
 
@@ -2310,7 +2398,7 @@ class FriendlyLauncher(QMainWindow):
 
         editor_toolbar = QHBoxLayout()
         self.editor_file_label = QLabel("Файл не загружен")
-        self.editor_file_label.setStyleSheet("color: #666;")
+        self.editor_file_label.setStyleSheet(f"color: {NP['faint']};")
         editor_toolbar.addWidget(self.editor_file_label, 1)
 
         self.editor_load_btn = QPushButton("Загрузить текущий")
@@ -2342,10 +2430,12 @@ class FriendlyLauncher(QMainWindow):
         for editor in (self.output_text, self.error_text, self.code_editor):
             palette = editor.palette()
             for group in (QPalette.Active, QPalette.Inactive, QPalette.Disabled):
-                palette.setColor(group, QPalette.Highlight, QColor("#2266D4"))
+                palette.setColor(group, QPalette.Highlight, QColor(NP["select"]))
                 palette.setColor(group, QPalette.HighlightedText, QColor("#FFFFFF"))
             editor.setPalette(palette)
-            editor.setStyleSheet("QPlainTextEdit { selection-background-color: #2266D4; selection-color: #FFFFFF; }")
+            editor.setStyleSheet(
+                f"QPlainTextEdit {{ background: {NP['base']}; color: {NP['text']};"
+                f" selection-background-color: {NP['select']}; selection-color: #FFFFFF; }}")
 
         self.output_tabs.addTab(self.output_text, "Вывод")
         if bool(self.settings.show_errors_tab):
@@ -4498,6 +4588,11 @@ def main() -> int:
         pass
     try:
         app.setFont(QFont("Segoe UI", 10))
+    except Exception:
+        pass
+    try:
+        if Settings.load(config_file()).ui_theme != "system":
+            apply_np_theme(app)
     except Exception:
         pass
 
