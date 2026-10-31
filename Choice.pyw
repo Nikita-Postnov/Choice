@@ -2878,6 +2878,7 @@ class FriendlyLauncher(QMainWindow):
 
         env = QProcessEnvironment.systemEnvironment()
         env.insert("LAUNCHER_ROOT", str(app_folder()))
+        env.insert("CHOICE_PID", str(os.getpid()))  # скрипт может закрыться вместе с Choice
         if is_portable_python(py):
             apply_portable_env(env)
         if autostart:
@@ -3544,6 +3545,7 @@ class FriendlyLauncher(QMainWindow):
 
         env = QProcessEnvironment.systemEnvironment()
         env.insert("LAUNCHER_ROOT", str(app_folder()))
+        env.insert("CHOICE_PID", str(os.getpid()))  # скрипт может закрыться вместе с Choice
         if is_portable_python(py):
             apply_portable_env(env)
         for k, v in self._parse_env_editor().items():
