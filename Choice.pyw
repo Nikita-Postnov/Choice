@@ -61,6 +61,7 @@ from PySide6.QtGui import (
     QIcon,
     QPainter,
     QPainterPath,
+    QPen,
     QPixmap,
     QPalette,
     QKeySequence,
@@ -205,6 +206,63 @@ def find_python_icon() -> Optional[str]:
         except Exception:
             continue
     return None
+
+
+def choice_update_runner(root: Path) -> Optional[Path]:
+    """Python для перезапуска Choice после обновления.
+
+    Сначала переносимый Runtime, затем интерпретатор, которым запущен сам Choice
+    (системный Python без папки Runtime). Предпочтение — pythonw.exe, без консоли.
+    """
+    candidates = [root / "Runtime" / "pythonw.exe", root / "Runtime" / "python.exe"]
+    if sys.executable:
+        current = Path(sys.executable)
+        candidates += [current.with_name("pythonw.exe"), current]
+    for candidate in candidates:
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def choice_fallback_icon() -> QIcon:
+    """Иконка Choice, нарисованная в коде, — на случай, если choice.ico рядом нет."""
+    icon = QIcon()
+    for size in (16, 20, 24, 32, 48, 64, 128, 256):
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.Antialiasing)
+        k = size / 256.0
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#a855f7"))
+        painter.drawRoundedRect(QRectF(4 * k, 4 * k, 248 * k, 248 * k), 54 * k, 54 * k)
+        painter.setBrush(QColor("#16141f"))
+        painter.drawRoundedRect(QRectF(16 * k, 16 * k, 224 * k, 224 * k), 46 * k, 46 * k)
+        pen_width = max(1.5, 30 * k)
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor("#a78bfa"), pen_width, Qt.SolidLine, Qt.RoundCap))
+        painter.drawArc(QRectF(44 * k, 44 * k, 168 * k, 168 * k), 50 * 16, 260 * 16)
+        painter.setPen(QPen(QColor("#4ade80"), pen_width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        check = QPainterPath()
+        check.moveTo(100 * k, 128 * k)
+        check.lineTo(126 * k, 154 * k)
+        check.lineTo(176 * k, 98 * k)
+        painter.drawPath(check)
+        painter.end()
+        icon.addPixmap(pixmap)
+    return icon
+
+
+def choice_app_icon() -> QIcon:
+    icon_path = find_python_icon()
+    if icon_path:
+        icon = QIcon(icon_path)
+        if not icon.isNull():
+            return icon
+    return choice_fallback_icon()
 
 
 def list_python_files(root: Path, recursive: bool) -> list[Path]:
@@ -1404,8 +1462,7 @@ class FriendlyLauncher(QMainWindow):
         self.a_tray_hide.setVisible(visible)
 
     def _init_tray(self) -> None:
-        icon_path = find_python_icon()
-        ico = QIcon(icon_path) if icon_path else self.windowIcon()
+        ico = choice_app_icon()
 
         self.tray = QSystemTrayIcon(self)
         self.tray.setIcon(ico)
@@ -2995,21 +3052,20 @@ class FriendlyLauncher(QMainWindow):
         self._set_choice_update_indicator("available")
         answer = QMessageBox.question(
             self, "Обновление Choice",
-            "Доступна новая версия Choice.\\n\\n"
+            "Доступна новая версия Choice.\n\n"
             "Запущенные через Choice программы будут завершены и запущены вновь "
-            "по настройкам автозапуска.\\n"
-            "Перед заменой Choice.pyw будет создана резервная копия.\\n\\n"
+            "по настройкам автозапуска.\n"
+            "Перед заменой Choice.pyw будет создана резервная копия.\n\n"
             "Установить обновление и перезапустить Choice?",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes:
             return
         root = app_folder()
-        runner = root / "Runtime" / "pythonw.exe"
-        if not runner.is_file():
-            runner = root / "Runtime" / "python.exe"
-        if not runner.is_file():
+        runner = choice_update_runner(root)
+        if runner is None:
             QMessageBox.warning(self, "Обновление Choice",
-                "Не найден Runtime/pythonw.exe или Runtime/python.exe для перезапуска.")
+                "Не найден Python для перезапуска: нет ни Runtime/pythonw.exe, "
+                "ни интерпретатора, которым запущен Choice.")
             return
         cmd = [str(runner), result["helper"], "--target", result["target"],
                "--staged", result["staged"], "--pid", str(os.getpid()),
@@ -4447,12 +4503,9 @@ def main() -> int:
 
     window = FriendlyLauncher()
     try:
-        icon_path = find_python_icon()
-        if icon_path:
-            ico = QIcon(icon_path)
-            if not ico.isNull():
-                app.setWindowIcon(ico)
-                window.setWindowIcon(ico)
+        ico = choice_app_icon()
+        app.setWindowIcon(ico)
+        window.setWindowIcon(ico)
     except Exception:
         pass
 
