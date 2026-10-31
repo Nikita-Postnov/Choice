@@ -56,6 +56,15 @@ class SelectedHomeCardsTests(unittest.TestCase):
     def _card(self, path):
         return self.home._tiles[str(path)]
 
+    def test_startup_does_not_preselect_previous_script(self):
+        self.home.select_card(str(self.nicholas))
+        self.window.settings.last_script_path = str(self.nicholas)
+        self.window._startup_deferred()
+        self.assertEqual(self.home.selected_path, "")
+        self.assertEqual(self.window.selected_script_indicator.text(), "Скрипт не выбран")
+        self.assertFalse(self.window.action_run.isEnabled())
+        self.assertEqual(self.window.settings.last_script_path, str(self.nicholas))
+
     def test_no_selection_does_not_target_previous_script(self):
         self.home.select_card("")
         self.window.settings.last_script_path = str(self.nicholas)
