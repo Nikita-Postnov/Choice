@@ -7,12 +7,16 @@ on:
       - Choice.pyw
       - tests/test_manual_cards.py
       - tests/test_github_token.py
+      - tests/test_choice_update_fixes.py
+      - choice.ico
       - .github/workflows/manual-cards.yml
   pull_request:
     paths:
       - Choice.pyw
       - tests/test_manual_cards.py
       - tests/test_github_token.py
+      - tests/test_choice_update_fixes.py
+      - choice.ico
       - .github/workflows/manual-cards.yml
 
 jobs:
@@ -42,5 +46,10 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python -m unittest -v tests/test_github_token.py
+      - name: Test update dialog, runner and icon
+        if: runner.os == 'Windows'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest -v tests/test_choice_update_fixes.py
       - name: Existing portable tests
         run: python -m unittest discover -s tests -p 'test_portable_paths.py' -v
