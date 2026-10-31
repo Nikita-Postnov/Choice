@@ -1082,10 +1082,33 @@ def python_card_icon() -> QIcon:
     return QIcon(pixmap)
 
 
+class SelectableChoiceCard(QFrame):
+    selected = Signal(str)
+
+    def __init__(self, path, parent=None):
+        super().__init__(parent)
+        self.path = path
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAccessibleName("Карточка " + Path(path).stem)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.selected.emit(self.path)
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.selected.emit(self.path)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class ManualCardsHome(QWidget):
     addRequested = Signal()
     launchRequested = Signal(str)
     removeRequested = Signal(str)
+    selectionChanged = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1094,6 +1117,8 @@ class ManualCardsHome(QWidget):
         self._icons = {}
         self._columns = 0
         self._python_icon = python_card_icon()
+        self._selected_path = ""
+        self._tiles = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
@@ -1128,12 +1153,44 @@ class ManualCardsHome(QWidget):
         layout.addWidget(self.scroll, 1)
         self._render()
 
+    @property
+    def selected_path(self):
+        return self._selected_path
+
+    def select_card(self, path, notify=True):
+        chosen = next((p for p in self._paths if p.casefold() == str(path or "").casefold()), "")
+        if chosen == self._selected_path:
+            return
+        self._selected_path = chosen
+        for card_path, tile in self._tiles.items():
+            self._style_card(tile, card_path)
+        if notify:
+            self.selectionChanged.emit(chosen)
+
+    def _style_card(self, tile, path):
+        selected = path == self._selected_path
+        border = NP["neon"] if selected else NP["green"] if path in self._active else NP["border"]
+        thickness = "2px" if selected else "1px"
+        tile.setProperty("selectedCard", selected)
+        tile.setStyleSheet(
+            f"QFrame#ChoiceManualCard {{ background: {NP['surface']}; border: {thickness} solid {border};"
+            " border-radius: 10px; }"
+            f"QFrame#ChoiceManualCard:hover {{ border-color: {NP['neon']}; }}"
+        )
+
+    def _launch_card(self, path):
+        self.select_card(path)
+        self.launchRequested.emit(path)
+
     def set_cards(self, paths, active, icons):
         paths = list(paths)
         active = set(active)
         icons = dict(icons)
         if paths != self._paths or active != self._active or icons != self._icons:
             self._paths, self._active, self._icons = paths, active, icons
+            if self._selected_path not in self._paths and self._selected_path:
+                self._selected_path = ""
+                self.selectionChanged.emit("")
             self._render()
 
     def resizeEvent(self, event):
@@ -1143,6 +1200,7 @@ class ManualCardsHome(QWidget):
             self._render()
 
     def _render(self):
+        self._tiles = {}
         while self.grid.count():
             item = self.grid.takeAt(0)
             widget = item.widget()
@@ -1160,21 +1218,19 @@ class ManualCardsHome(QWidget):
             self.grid.addWidget(label, 0, 0)
             return
         for i, path in enumerate(self._paths):
-            self.grid.addWidget(self._make_card(path), i // self._columns, i % self._columns)
+            tile = self._make_card(path)
+            self._tiles[path] = tile
+            self.grid.addWidget(tile, i // self._columns, i % self._columns)
         for col in range(self._columns):
             self.grid.setColumnStretch(col, 1)
 
     def _make_card(self, path):
         found = Path(path).is_file()
         active = path in self._active
-        tile = QFrame(self.content)
+        tile = SelectableChoiceCard(path, self.content)
         tile.setObjectName("ChoiceManualCard")
-        border = NP["green"] if active else NP["border"]
-        tile.setStyleSheet(
-            f"QFrame#ChoiceManualCard {{ background: {NP['surface']}; border: 1px solid {border};"
-            " border-radius: 10px; }"
-            f"QFrame#ChoiceManualCard:hover {{ border-color: {NP['neon']}; }}"
-        )
+        tile.selected.connect(self.select_card)
+        self._style_card(tile, path)
         tile.setMinimumWidth(190)
         tile.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         column = QVBoxLayout(tile)
@@ -1189,17 +1245,20 @@ class ManualCardsHome(QWidget):
             icon = self._python_icon
         icon_label.setPixmap(icon.pixmap(36, 36))
         icon_label.setFixedSize(40, 40)
+        icon_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         top.addWidget(icon_label)
         name = QLabel(Path(path).stem, tile)
         name.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {NP['text']}; border: none;")
         name.setWordWrap(True)
         name.setToolTip(path)
+        name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         top.addWidget(name, 1)
         column.addLayout(top)
 
         file_label = QLabel(Path(path).name, tile)
         file_label.setStyleSheet(f"color: {NP['muted']}; font-size: 11px; border: none;")
         file_label.setToolTip(path)
+        file_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         file_row = QHBoxLayout()
         file_row.addWidget(file_label, 1)
         language_badge = QLabel("Python", tile)
@@ -1210,6 +1269,7 @@ class ManualCardsHome(QWidget):
             f" border: 1px solid {NP['accent']}; border-radius: 5px;"
             " padding: 3px 6px; font-size: 10px; font-weight: 600; }"
         )
+        language_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         file_row.addWidget(language_badge)
         column.addLayout(file_row)
 
@@ -1219,13 +1279,14 @@ class ManualCardsHome(QWidget):
         status.setStyleSheet(
             f"color: {NP['green'] if active else NP['muted'] if found else NP['red']}; border: none;"
         )
+        status.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         column.addWidget(status)
 
         actions = QHBoxLayout()
         launch = QPushButton("▶ Запустить", tile)
         launch.setEnabled(found and not active)
         launch.setToolTip("Приложение уже работает" if active else "Запустить программу")
-        launch.clicked.connect(lambda checked=False, p=path: self.launchRequested.emit(p))
+        launch.clicked.connect(lambda checked=False, p=path: self._launch_card(p))
         actions.addWidget(launch, 1)
         remove = QPushButton("×", tile)
         remove.setFixedWidth(35)
@@ -1354,6 +1415,8 @@ class FriendlyLauncher(QMainWindow):
         self._update_script_preview()
         self._restore_window_state()
         self._refresh_home_cards()
+        self.cards_home.select_card("", notify=False)
+        self._update_toolbar_selection()
         self._rebuild_hotkeys()
         for line in PORTABLE_LOG:
             self._append_output(line)
@@ -1765,6 +1828,16 @@ class FriendlyLauncher(QMainWindow):
         return f"[#{dn} {name}]"
 
     def _selected_run_ids(self) -> list[int]:
+        if hasattr(self, "main_pages") and self.main_pages.currentWidget() is self.cards_home:
+            chosen = self.cards_home.selected_path
+            if not chosen:
+                return []
+            return [
+                rid for rid, info in self.proc_info.items()
+                if str(info.get("script") or "").casefold() == chosen.casefold()
+                and rid in self.processes
+                and self.processes[rid].state() != QProcess.NotRunning
+            ]
         ids = []
         for it in self.running_list.selectedItems():
             rid = it.data(Qt.UserRole)
@@ -1898,6 +1971,12 @@ class FriendlyLauncher(QMainWindow):
                        self.action_rescan, self.action_check_env,
                        self.action_open_in_editor, self.action_check_requirements):
             tb.addAction(action)
+        tb.addSeparator()
+        self.selected_script_indicator = QLabel("Скрипт не выбран", self)
+        self.selected_script_indicator.setStyleSheet(
+            f"color: {NP['text']}; font-weight: 600; padding: 0 8px;"
+        )
+        tb.addWidget(self.selected_script_indicator)
 
         self.addToolBarBreak()
         github_bar = QToolBar("GitHub и инструменты", self)
@@ -2019,6 +2098,7 @@ class FriendlyLauncher(QMainWindow):
         self.cards_home.addRequested.connect(self._choose_home_card)
         self.cards_home.launchRequested.connect(self._launch_home_card)
         self.cards_home.removeRequested.connect(self._remove_home_card)
+        self.cards_home.selectionChanged.connect(self._on_home_card_selected)
         self.main_pages.addTab(self.cards_home, "Главная")
 
         programs_page = QWidget(self.main_pages)
@@ -2026,6 +2106,7 @@ class FriendlyLauncher(QMainWindow):
         programs_layout.setContentsMargins(0, 0, 0, 0)
         self.main_pages.addTab(programs_page, "Программы и процессы")
         self.main_pages.setCurrentWidget(self.cards_home)
+        self.main_pages.currentChanged.connect(self._update_toolbar_selection)
 
         splitter = QSplitter(Qt.Horizontal, programs_page)
         self.splitter = splitter
@@ -2097,6 +2178,27 @@ class FriendlyLauncher(QMainWindow):
             if rid in self.processes and self.processes[rid].state() != QProcess.NotRunning
         }
         self.cards_home.set_cards(chosen, running, self.settings.per_script_icon or {})
+
+    def _on_home_card_selected(self, script):
+        if script:
+            self._set_current_script(script)
+            self.statusBar().showMessage("Выбран скрипт: " + Path(script).name, 3500)
+        self._update_toolbar_selection()
+
+    def _update_toolbar_selection(self, *_):
+        if not hasattr(self, "main_pages") or not hasattr(self, "cards_home"):
+            return
+        home = self.main_pages.currentWidget() is self.cards_home
+        script = self.cards_home.selected_path if home else (self.settings.last_script_path or "").strip()
+        label = ("Выбран: " + Path(script).name) if script else "Скрипт не выбран"
+        self.selected_script_indicator.setText(label)
+        self.selected_script_indicator.setToolTip(script or "Выбери карточку приложения")
+        for action in (self.action_run, self.action_restart,
+                       self.action_open_in_editor, self.action_check_requirements):
+            action.setEnabled(bool(script))
+        self.action_github_pull.setEnabled(bool(script) and not self._github_busy)
+        self.action_github_push.setEnabled(bool(script) and not self._github_busy)
+        self._update_stop_enabled()
 
     def _choose_home_card(self) -> None:
         start = self.folder_field.text().strip() or str(app_folder())
@@ -2742,10 +2844,13 @@ class FriendlyLauncher(QMainWindow):
 
     def _set_current_script(self, path: str) -> None:
         self.settings.last_script_path = path
+        if hasattr(self, "cards_home"):
+            self.cards_home.select_card(path, notify=False)
         self._apply_per_script_workdir(path)
         self._apply_per_script_args(path)
         self._update_star_button()
         self._update_script_preview()
+        self._update_toolbar_selection()
         QTimer.singleShot(0, self._save_settings)
 
     def _apply_per_script_workdir(self, script_path: str) -> None:
@@ -3279,6 +3384,7 @@ class FriendlyLauncher(QMainWindow):
         self._github_busy = False
         self.action_github_pull.setEnabled(True)
         self.action_github_push.setEnabled(True)
+        self._update_toolbar_selection()
         if problem:
             if "нет доступа" in str(problem).lower():
                 # Сохранённый токен отозван или без прав — спросим новый в следующий раз.
@@ -3431,13 +3537,13 @@ class FriendlyLauncher(QMainWindow):
         self.preview_button.setEnabled(True)
         self.run_button.setEnabled(True)
         self.action_run.setEnabled(True)
-        self._update_stop_enabled()
+        self._update_toolbar_selection()
 
     def _set_status_no_script(self) -> None:
         self.preview_button.setEnabled(False)
         self.run_button.setEnabled(True)
         self.action_run.setEnabled(True)
-        self._update_stop_enabled()
+        self._update_toolbar_selection()
 
     def _copy_preview(self) -> None:
         cmd = self._build_command_string()
