@@ -8,6 +8,7 @@ on:
       - tests/test_manual_cards.py
       - tests/test_github_token.py
       - tests/test_choice_update_fixes.py
+      - tests/test_np_theme.py
       - choice.ico
       - .github/workflows/manual-cards.yml
   pull_request:
@@ -16,6 +17,7 @@ on:
       - tests/test_manual_cards.py
       - tests/test_github_token.py
       - tests/test_choice_update_fixes.py
+      - tests/test_np_theme.py
       - choice.ico
       - .github/workflows/manual-cards.yml
 
@@ -51,5 +53,10 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python -m unittest -v tests/test_choice_update_fixes.py
+      - name: Test NP theme
+        if: runner.os == 'Windows'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest -v tests/test_np_theme.py
       - name: Existing portable tests
         run: python -m unittest discover -s tests -p 'test_portable_paths.py' -v
