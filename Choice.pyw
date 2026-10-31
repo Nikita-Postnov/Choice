@@ -751,36 +751,82 @@ def github_api_script(config: dict, token: str, *, updated: bytes | None = None,
 
 
 def choice_token_path() -> Path:
-    return Path(os.environ["LOCALAPPDATA"]) / "Choice" / "github_token.dpapi"
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(base) / "Choice" / "github_token.dpapi"
+
+
+class _DpapiBlob(ctypes.Structure):
+    _fields_ = [("cbData", ctypes.c_ulong), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+
+def _dpapi(data: bytes, protect: bool) -> bytes:
+    """Шифрование Windows DPAPI для текущего пользователя через ctypes (без pywin32).
+
+    Формат совместим с win32crypt.CryptProtectData, поэтому ранее сохранённый
+    токен читается без повторного ввода.
+    """
+    if os.name != "nt":
+        raise OSError("DPAPI доступен только в Windows")
+    from ctypes import wintypes
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    buffer = ctypes.create_string_buffer(data, len(data))
+    blob_in = _DpapiBlob(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char)))
+    blob_out = _DpapiBlob()
+    ui_forbidden = 0x1
+    if protect:
+        crypt32.CryptProtectData.argtypes = [
+            ctypes.POINTER(_DpapiBlob), wintypes.LPCWSTR, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(_DpapiBlob)]
+        crypt32.CryptProtectData.restype = wintypes.BOOL
+        ok = crypt32.CryptProtectData(ctypes.byref(blob_in), "Choice GitHub", None, None, None,
+                                      ui_forbidden, ctypes.byref(blob_out))
+    else:
+        crypt32.CryptUnprotectData.argtypes = [
+            ctypes.POINTER(_DpapiBlob), ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(_DpapiBlob)]
+        crypt32.CryptUnprotectData.restype = wintypes.BOOL
+        ok = crypt32.CryptUnprotectData(ctypes.byref(blob_in), None, None, None, None,
+                                        ui_forbidden, ctypes.byref(blob_out))
+    if not ok:
+        raise OSError("DPAPI: ошибка " + str(ctypes.GetLastError()))
+    try:
+        return ctypes.string_at(blob_out.pbData, blob_out.cbData)
+    finally:
+        kernel32.LocalFree(ctypes.cast(blob_out.pbData, ctypes.c_void_p))
 
 
 def choice_token_read() -> str:
     if os.name != "nt":
         return ""
     try:
-        import win32crypt
-        return win32crypt.CryptUnprotectData(choice_token_path().read_bytes(), None, None, None, 0)[1].decode("utf-8")
-    except (OSError, ImportError, ValueError):
+        return _dpapi(choice_token_path().read_bytes(), protect=False).decode("utf-8").strip()
+    except (OSError, ValueError):
         return ""
 
 
 def choice_token_save(token: str) -> bool:
-    if os.name != "nt":
+    token = (token or "").strip()
+    if os.name != "nt" or not token:
         return False
     try:
-        import win32crypt
         location = choice_token_path()
         location.parent.mkdir(parents=True, exist_ok=True)
-        location.write_bytes(win32crypt.CryptProtectData(token.encode("utf-8"), "Choice GitHub", None, None, None, 0))
+        encrypted = _dpapi(token.encode("utf-8"), protect=True)
+        temporary = location.with_name(location.name + ".tmp")
+        temporary.write_bytes(encrypted)
+        os.replace(temporary, location)
         return True
-    except (OSError, ImportError, ValueError):
+    except (OSError, ValueError):
         return False
 
 
 def choice_token_clear() -> None:
     try:
         choice_token_path().unlink(missing_ok=True)
-    except (OSError, KeyError):
+    except OSError:
         pass
 
 
@@ -806,7 +852,7 @@ class ChoiceGitHubSettingsDialog(QDialog):
             self.fields[key] = field
         layout.addLayout(form)
         hint = QLabel("Пример: Nikita-Postnov / Nicholas / main / Nicholas.py. "
-                      "Токен не сохраняется на диске и потребуется для приватного репозитория.")
+                      "Для приватного репозитория нужен токен; он сохраняется защищённо средствами Windows.")
         hint.setWordWrap(True)
         layout.addWidget(hint)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -2888,7 +2934,7 @@ class FriendlyLauncher(QMainWindow):
         if not token:
             token, ok = QInputDialog.getText(
                 self, "GitHub · доступ",
-                "Токен GitHub с правом Contents: Read к приватному репозиторию Choice.\n"
+                "Токен GitHub с правом Contents: Read (для синхронизации скриптов — Read and write).\n"
                 "Токен будет защищён средствами Windows:", QLineEdit.Password)
             if not ok or not token.strip():
                 return
@@ -3022,13 +3068,17 @@ class FriendlyLauncher(QMainWindow):
             QMessageBox.warning(self, "GitHub", str(exc))
             return
         if not self._github_token:
+            self._github_token = choice_token_read()
+        if not self._github_token:
             token, ok = QInputDialog.getText(
                 self, "GitHub · доступ", "Fine-grained токен GitHub (Contents: Read and write).\n"
                 "Для скачивания публичного файла можно оставить поле пустым.\n"
-                "Токен хранится только до закрытия Choice:", QLineEdit.Password)
+                "Токен будет сохранён и защищён средствами Windows:", QLineEdit.Password)
             if not ok:
                 return
             self._github_token = token.strip()
+            if self._github_token and not choice_token_save(self._github_token):
+                QMessageBox.warning(self, "GitHub", "Не удалось безопасно сохранить токен; потребуется повторный ввод.")
         if operation == "push" and not self._github_token:
             QMessageBox.warning(self, "GitHub", "Для отправки нужен токен GitHub с правом Contents: Read and write.")
             return
@@ -3083,6 +3133,10 @@ class FriendlyLauncher(QMainWindow):
         self.action_github_pull.setEnabled(True)
         self.action_github_push.setEnabled(True)
         if problem:
+            if "нет доступа" in str(problem).lower():
+                # Сохранённый токен отозван или без прав — спросим новый в следующий раз.
+                self._github_token = ""
+                choice_token_clear()
             self._append_error("! GitHub: " + problem)
             QMessageBox.warning(self, "GitHub · ошибка", problem)
             self.statusBar().showMessage("GitHub: ошибка", 5000)
