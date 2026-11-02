@@ -1625,6 +1625,14 @@ def choice_save_custom_icon(script: str, icon_file: str | Path) -> Path:
     image = choice_load_custom_icon(icon_file, 256)
     if image.isNull():
         raise ValueError("Формат изображения не поддерживается или иконка отсутствует.")
+    # ICO может содержать кадры 512/1024 px; на экранах с High DPI
+    # Qt также возвращает pixmap с физическим размером больше запроса.
+    # PNG-кадр внутри Windows ICO обязан помещаться в 256 x 256.
+    if image.width() > 256 or image.height() > 256:
+        image = image.scaled(256, 256, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    image.setDevicePixelRatio(1.0)
+    if image.isNull() or image.width() < 1 or image.height() < 1:
+        raise ValueError("Не удалось привести размер изображения к формату Windows ICO.")
     destination = app_folder() / DATA_DIRNAME / "choice_icons"
     destination.mkdir(parents=True, exist_ok=True)
     source = Path(icon_file)
