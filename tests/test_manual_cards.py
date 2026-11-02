@@ -193,6 +193,80 @@ class ManualChoiceCardsTests(unittest.TestCase):
         self.assertEqual(tile.findChildren(QLabel, "ChoicePythonBadge")[0].text(), "Python")
         tile.deleteLater()
 
+    def test_custom_png_icon_is_visible_immediately_and_portable(self):
+        from unittest.mock import patch
+        self.window._pin_home_card(str(self.script))
+        self.window._set_current_script(str(self.script))
+        source = self.path / "brand-icon.png"
+        image = QPixmap(80, 80)
+        image.fill(QColor("#ED2537"))
+        self.assertTrue(image.save(str(source), "PNG"))
+        with patch.object(choice, "app_folder", return_value=self.path), \
+             patch.object(choice.QFileDialog, "getOpenFileName",
+                          return_value=(str(source), "Изображения")):
+            self.window._pick_icon_for_current_script()
+        mapped = self.window.settings.per_script_icon[str(self.script)]
+        cached = Path(mapped)
+        self.assertTrue(cached.is_file())
+        self.assertEqual(cached.parent, self.path / "Data" / "choice_icons")
+        self.assertNotEqual(cached, source)
+        label = next(
+            w for w in self.window.cards_home._tiles[str(self.script)].findChildren(QLabel)
+            if w.pixmap() is not None and not w.pixmap().isNull()
+        )
+        self.assertEqual(label.pixmap().toImage().pixelColor(18, 18), QColor("#ED2537"))
+        stored = json.loads(self.config.read_text(encoding="utf-8"))
+        self.assertTrue(stored["per_script_icon"])
+        self.assertEqual(choice.Settings.load(self.config).per_script_icon[str(self.script)], mapped)
+
+    def test_reset_icon_updates_card_immediately_and_preserves_source(self):
+        self.window._pin_home_card(str(self.script))
+        self.window._set_current_script(str(self.script))
+        source = self.path / "brand-icon.png"
+        image = QPixmap(64, 64)
+        image.fill(QColor("#EE1100"))
+        self.assertTrue(image.save(str(source), "PNG"))
+        with patch.object(choice, "app_folder", return_value=self.path), \
+             patch.object(choice.QFileDialog, "getOpenFileName",
+                          return_value=(str(source), "Изображения")):
+            self.window._pick_icon_for_current_script()
+        self.window._clear_icon_for_current_script()
+        self.assertNotIn(str(self.script), self.window.settings.per_script_icon)
+        tile = self.window.cards_home._tiles[str(self.script)]
+        icons = [lab.pixmap() for lab in tile.findChildren(QLabel)
+                 if lab.pixmap() is not None and not lab.pixmap().isNull()]
+        self.assertEqual(len(icons), 1)
+        pixels = [icons[0].toImage().pixelColor(x, y)
+                  for x in range(36) for y in range(36)]
+        self.assertIn(QColor("#3776AB"), pixels)
+        self.assertTrue(source.is_file())
+        self.assertNotIn(str(self.script),
+                         choice.Settings.load(self.config).per_script_icon or {})
+
+    def test_invalid_icon_file_does_not_mutate_settings(self):
+        self.window._pin_home_card(str(self.script))
+        self.window._set_current_script(str(self.script))
+        invalid = self.path / "not-an-icon.txt"
+        invalid.write_text("not image", encoding="utf-8")
+        with patch.object(choice.QFileDialog, "getOpenFileName",
+                          return_value=(str(invalid), "Все файлы")), \
+             patch.object(choice.QMessageBox, "warning") as warning:
+            self.window._pick_icon_for_current_script()
+        warning.assert_called_once()
+        self.assertNotIn(str(self.script), self.window.settings.per_script_icon or {})
+
+    def test_executable_icon_uses_native_file_icon_provider(self):
+        from PySide6.QtGui import QIcon
+        source = self.path / "custom.exe"
+        source.write_bytes(b"MZ-test")
+        color = QPixmap(80, 80)
+        color.fill(QColor("#00DD99"))
+        with patch.object(choice, "QFileIconProvider") as provider:
+            provider.return_value.icon.return_value = QIcon(color)
+            result = choice.choice_load_custom_icon(source)
+        self.assertEqual(result.toImage().pixelColor(25, 25), QColor("#00DD99"))
+        provider.return_value.icon.assert_called_once()
+
     def test_only_python_script_types_are_allowed(self):
         invalid = self.path / "anything.txt"
         invalid.write_text("nothing", encoding="utf-8")
