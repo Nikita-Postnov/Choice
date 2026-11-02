@@ -210,6 +210,10 @@ class ManualChoiceCardsTests(unittest.TestCase):
         self.assertTrue(cached.is_file())
         self.assertEqual(cached.parent, self.path / "Data" / "choice_icons")
         self.assertNotEqual(cached, source)
+        shortcut_icon = cached.with_suffix(".ico")
+        self.assertTrue(shortcut_icon.is_file())
+        self.assertEqual(shortcut_icon.read_bytes()[:6], b"\\x00\\x00\\x01\\x00\\x01\\x00")
+        self.assertEqual(self.window._icon_for_script(str(self.script)), str(shortcut_icon))
         label = next(
             w for w in self.window.cards_home._tiles[str(self.script)].findChildren(QLabel)
             if w.pixmap() is not None and not w.pixmap().isNull()
