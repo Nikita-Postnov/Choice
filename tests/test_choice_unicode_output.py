@@ -78,6 +78,57 @@ class ChoiceUnicodeOutputTests(unittest.TestCase):
         self.window._decode_process_output(rid, "stdout", b"", final=True)
         self.window._decode_process_output(rid, "stderr", b"", final=True)
 
+    def test_screenshot_info_from_stderr_goes_to_output(self):
+        rid = 31
+        self.window.proc_info[rid] = {"script": "Screenshot.py", "output_encoding": "utf-8"}
+        sample = (
+            "2026-11-02 14:50:16,766 INFO main: hotkey: хук клавиатуры: ок (отдельный поток)\n"
+            "2026-11-02 14:50:16,767 INFO main: hotkey: RegisterHotKey PrintScreen: ок\n"
+            "2026-11-02 14:50:16,767 INFO main: hotkey: активны: PrintScreen, Ctrl+Alt+PrintScreen\n"
+        )
+        self.window._show_process_output(rid, "stderr", sample[:28])
+        self.assertNotIn("хук клавиатуры", self.window.output_text.toPlainText())
+        self.window._show_process_output(rid, "stderr", sample[28:])
+        result = self.window.output_text.toPlainText()
+        self.assertIn("хук клавиатуры: ок", result)
+        self.assertIn("RegisterHotKey PrintScreen: ок", result)
+        self.assertNotIn("хук клавиатуры", self.window.error_text.toPlainText())
+        self.assertNotIn("RegisterHotKey", self.window.error_text.toPlainText())
+
+    def test_warning_error_and_traceback_stay_in_errors(self):
+        rid = 32
+        self.window.proc_info[rid] = {"script": "Screenshot.py", "output_encoding": "utf-8"}
+        source = (
+            "2026-11-02 14:50:16,800 WARNING main: горячая клавиша занята\n"
+            "2026-11-02 14:50:16,801 ERROR main: ошибка захвата\n"
+            "Traceback (most recent call last):\n"
+            "RuntimeError: ошибка захвата\n"
+        )
+        self.window._show_process_output(rid, "stderr", source[:27])
+        self.window._show_process_output(rid, "stderr", source[27:])
+        errors = self.window.error_text.toPlainText()
+        for expected in ("WARNING main", "ERROR main", "Traceback", "RuntimeError"):
+            self.assertIn(expected, errors)
+        self.assertNotIn("WARNING main", self.window.output_text.toPlainText())
+
+    def test_info_log_containing_word_error_does_not_switch_to_errors(self):
+        rid = 33
+        self.window.proc_info[rid] = {"script": "Screenshot.py", "output_encoding": "utf-8"}
+        self.window._show_process_output(rid, "stderr",
+            "2026-11-02 14:50:16,808 INFO main: error count: 0\\n")
+        self.window._flush_process_output(rid)
+        self.assertIn("error count: 0", self.window.output_text.toPlainText())
+        self.assertNotIn("error count: 0", self.window.error_text.toPlainText())
+
+    def test_unterminated_stderr_message_is_flushed_on_exit(self):
+        rid = 34
+        self.window.proc_info[rid] = {"script": "Screenshot.py", "output_encoding": "utf-8"}
+        self.window._show_process_output(rid, "stderr",
+            "2026-11-02 14:50:16,808 INFO main: лог без перевода строки")
+        self.window._flush_process_output(rid)
+        self.assertIn("лог без перевода строки", self.window.output_text.toPlainText())
+        self.assertNotIn(rid, self.window._stderr_line_buffers)
+
     def test_python_logging_and_print_show_correct_russian(self):
         script = self.root / "screenshot_log_probe.py"
         script.write_text(
@@ -97,7 +148,8 @@ class ChoiceUnicodeOutputTests(unittest.TestCase):
         out = self.window.output_text.toPlainText()
         err = self.window.error_text.toPlainText()
         self.assertIn("Снимок экрана готов", out)
-        self.assertIn("Горячие клавиши: PrintScreen зарегистрирован", err)
+        self.assertIn("Горячие клавиши: PrintScreen зарегистрирован", out)
+        self.assertNotIn("Горячие клавиши: PrintScreen зарегистрирован", err)
         self.assertNotIn("\ufffd", out + err)
 
 
