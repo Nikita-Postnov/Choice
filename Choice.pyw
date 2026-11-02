@@ -937,7 +937,7 @@ def choice_bundle_root(config: dict, script: str) -> str | None:
 def choice_bundle_relative_path(value: str) -> Path:
     """Отсекаем неожиданные пути и служебные файлы до записи на диск."""
     from pathlib import PurePosixPath
-    if not isinstance(value, str) or len(value) > 260 or "\" in value or ":" in value:
+    if not isinstance(value, str) or len(value) > 260 or chr(92) in value or ':' in value:
         raise ValueError("Недопустимый путь внутри пакета")
     parsed = PurePosixPath(value)
     parts = parsed.parts
