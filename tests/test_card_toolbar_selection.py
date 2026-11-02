@@ -130,5 +130,65 @@ class SelectedHomeCardsTests(unittest.TestCase):
         self.assertEqual(self.window._selected_run_ids(), [])
 
 
+    def test_card_action_switches_between_launch_and_stop(self):
+        from PySide6.QtWidgets import QPushButton
+
+        self.home.set_cards([str(self.nicholas), str(self.screenshot)], set(), {})
+        action = self._card(self.nicholas).findChild(QPushButton, "ChoiceCardAction")
+        self.assertEqual(action.text(), "▶ Запустить")
+        self.assertTrue(action.isEnabled())
+        self.home.set_cards([str(self.nicholas), str(self.screenshot)],
+                            {str(self.nicholas)}, {})
+        action = self._card(self.nicholas).findChild(QPushButton, "ChoiceCardAction")
+        self.assertEqual(action.text(), "■ Остановить")
+        self.assertTrue(action.isEnabled())
+        other = self._card(self.screenshot).findChild(QPushButton, "ChoiceCardAction")
+        self.assertEqual(other.text(), "▶ Запустить")
+
+    def test_card_stop_targets_only_its_own_running_process(self):
+        from PySide6.QtWidgets import QPushButton
+
+        class Running:
+            def state(self):
+                return choice.QProcess.Running
+
+        previous_processes = self.window.processes
+        previous_info = self.window.proc_info
+        try:
+            self.window.proc_info = {
+                17: {"script": str(self.nicholas)},
+                18: {"script": str(self.screenshot)},
+            }
+            self.window.processes = {17: Running(), 18: Running()}
+            self.home.set_cards([str(self.nicholas), str(self.screenshot)],
+                                {str(self.nicholas), str(self.screenshot)}, {})
+            self.home.select_card(str(self.screenshot))
+            with patch.object(self.window, "_stop_run_ids") as stopping:
+                button = self._card(self.nicholas).findChild(QPushButton, "ChoiceCardAction")
+                button.click()
+                stopping.assert_called_once_with([17])
+            self.assertEqual(self.home.selected_path, str(self.nicholas))
+            self.assertEqual(self.window._run_ids_for_script(str(self.screenshot)), [18])
+        finally:
+            self.window.processes = previous_processes
+            self.window.proc_info = previous_info
+            self.home.set_cards([str(self.nicholas), str(self.screenshot)], set(), {})
+
+    def test_github_download_progress_is_visible_and_tracks_actual_count(self):
+        bar = self.window.github_progress_bar
+        label = self.window.github_progress_label
+        self.assertFalse(bar.isVisible())
+        self.window._github_progress_begin("Получаю список файлов…")
+        self.assertFalse(bar.isHidden())
+        self.assertEqual((bar.minimum(), bar.maximum()), (0, 0))
+        self.window._github_progress_update(5, 12, "Загружен noteapp/app/tray.py")
+        self.assertEqual((bar.minimum(), bar.maximum(), bar.value()), (0, 12, 5))
+        self.assertIn("Файлов: 5/12", label.text())
+        self.assertIn("tray.py", label.toolTip())
+        self.window._github_progress_end()
+        self.assertTrue(bar.isHidden())
+        self.assertTrue(label.isHidden())
+
+
 if __name__ == "__main__":
     unittest.main()
