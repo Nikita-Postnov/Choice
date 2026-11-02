@@ -1600,7 +1600,7 @@ def choice_windows_ico_for_png(png_file: str | Path) -> Path:
     """Windows ICO с PNG-кадром для ярлыков; не требует Pillow/установки."""
     source = Path(png_file)
     data = source.read_bytes()
-    if not data.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError("Для ярлыка нужен корректный PNG-файл.")
     image = QPixmap(str(source))
     if image.isNull() or not (1 <= image.width() <= 256 and 1 <= image.height() <= 256):
