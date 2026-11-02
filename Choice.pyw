@@ -1321,6 +1321,7 @@ class SelectableChoiceCard(QFrame):
 class ManualCardsHome(QWidget):
     addRequested = Signal()
     launchRequested = Signal(str)
+    stopRequested = Signal(str)
     removeRequested = Signal(str)
     selectionChanged = Signal(str)
 
@@ -1395,6 +1396,10 @@ class ManualCardsHome(QWidget):
     def _launch_card(self, path):
         self.select_card(path)
         self.launchRequested.emit(path)
+
+    def _stop_card(self, path):
+        self.select_card(path)
+        self.stopRequested.emit(path)
 
     def set_cards(self, paths, active, icons):
         paths = list(paths)
@@ -1498,10 +1503,17 @@ class ManualCardsHome(QWidget):
 
         actions = QHBoxLayout()
         launch = QPushButton("▶ Запустить", tile)
+        launch.setObjectName("ChoiceCardLaunch")
         launch.setEnabled(found and not active)
         launch.setToolTip("Приложение уже работает" if active else "Запустить программу")
         launch.clicked.connect(lambda checked=False, p=path: self._launch_card(p))
         actions.addWidget(launch, 1)
+        stop = QPushButton("■ Остановить", tile)
+        stop.setObjectName("ChoiceCardStop")
+        stop.setEnabled(active)
+        stop.setToolTip("Остановить это приложение" if active else "Приложение не запущено")
+        stop.clicked.connect(lambda checked=False, p=path: self._stop_card(p))
+        actions.addWidget(stop, 1)
         remove = QPushButton("×", tile)
         remove.setFixedWidth(35)
         remove.setToolTip("Убрать только карточку (файл не удаляется)")
@@ -2041,17 +2053,21 @@ class FriendlyLauncher(QMainWindow):
         name = Path(script).name if script else "process"
         return f"[#{dn} {name}]"
 
+    def _run_ids_for_script(self, script: str) -> list[int]:
+        if not script:
+            return []
+        target = str(Path(script).resolve(strict=False)).casefold()
+        return [
+            rid for rid, info in self.proc_info.items()
+            if info.get("script")
+            and str(Path(info["script"]).resolve(strict=False)).casefold() == target
+            and rid in self.processes
+            and self.processes[rid].state() != QProcess.NotRunning
+        ]
+
     def _selected_run_ids(self) -> list[int]:
         if hasattr(self, "main_pages") and self.main_pages.currentWidget() is self.cards_home:
-            chosen = self.cards_home.selected_path
-            if not chosen:
-                return []
-            return [
-                rid for rid, info in self.proc_info.items()
-                if str(info.get("script") or "").casefold() == chosen.casefold()
-                and rid in self.processes
-                and self.processes[rid].state() != QProcess.NotRunning
-            ]
+            return self._run_ids_for_script(self.cards_home.selected_path)
         ids = []
         for it in self.running_list.selectedItems():
             rid = it.data(Qt.UserRole)
@@ -2311,6 +2327,7 @@ class FriendlyLauncher(QMainWindow):
         self.cards_home = ManualCardsHome(self.main_pages)
         self.cards_home.addRequested.connect(self._choose_home_card)
         self.cards_home.launchRequested.connect(self._launch_home_card)
+        self.cards_home.stopRequested.connect(self._stop_home_card)
         self.cards_home.removeRequested.connect(self._remove_home_card)
         self.cards_home.selectionChanged.connect(self._on_home_card_selected)
         self.main_pages.addTab(self.cards_home, "Главная")
@@ -2466,6 +2483,16 @@ class FriendlyLauncher(QMainWindow):
         self._set_current_script(script)
         self.run_script()
         self._refresh_home_cards()
+
+    def _stop_home_card(self, script: str) -> None:
+        if not any(str(path).casefold() == str(script).casefold()
+                   for path in self.settings.home_cards or []):
+            return
+        ids = self._run_ids_for_script(script)
+        if not ids:
+            self._refresh_home_cards()
+            return
+        self._stop_run_ids(ids)
 
     def _build_left_panel(self) -> QWidget:
         left_panel = QWidget(self)
@@ -3964,10 +3991,12 @@ class FriendlyLauncher(QMainWindow):
         if not ids:
             QMessageBox.information(
                 self, "Остановить",
-                "Выбери один или несколько запущенных процессов в списке 'Запущенные процессы'.",
+                "Выбери запущенную карточку или процесс в списке 'Запущенные процессы'.",
             )
             return
+        self._stop_run_ids(ids)
 
+    def _stop_run_ids(self, ids: list[int]) -> None:
         self._append_output("\n> Stop requested: " + ", ".join(f"#{i}" for i in ids))
         pids = {}
         families = {}
