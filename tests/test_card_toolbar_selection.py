@@ -194,5 +194,51 @@ class SelectedHomeCardsTests(unittest.TestCase):
         self.assertTrue(label.isHidden())
 
 
+    def test_github_unchanged_bundle_shows_persistent_result_and_dialog(self):
+        from PySide6.QtWidgets import QMessageBox
+
+        script = str(self.nicholas)
+        self.home.select_card(script)
+        result = {
+            "operation": "pull", "script": script,
+            "unchanged": True, "stats": {"checked": 31, "downloaded": 0},
+        }
+        with patch.object(QMessageBox, "information") as information:
+            self.window._github_finished(result, None)
+        label = self.home.github_result_label
+        self.assertFalse(label.isHidden())
+        self.assertIn("Nicholas.py", label.text())
+        self.assertIn("31 файлов", label.text())
+        self.assertIn("скачано 0", label.text())
+        self.assertIn("обновлено 0", label.text())
+        information.assert_called_once()
+        self.assertIn("Обновление не требуется", information.call_args.args[2])
+        self.assertIn("Скачано файлов: 0", information.call_args.args[2])
+
+        self.home.select_card(str(self.screenshot))
+        QApplication.processEvents()
+        self.assertFalse(label.isHidden())
+        self.assertIn("Nicholas.py", label.text())
+
+    def test_github_failure_remains_visible_and_reports_error(self):
+        from PySide6.QtWidgets import QMessageBox
+
+        with patch.object(QMessageBox, "warning") as warning:
+            self.window._github_finished(None, "GitHub: HTTP 503")
+        label = self.home.github_result_label
+        self.assertFalse(label.isHidden())
+        self.assertIn("HTTP 503", label.text())
+        self.assertIn(choice.NP["red"], label.styleSheet())
+        warning.assert_called_once()
+
+    def test_github_new_operation_replaces_previous_result(self):
+        self.window._github_show_result("notes_app.py: установлена актуальная версия.")
+        self.window._github_show_result("Screenshot.py: проверяю…", "info")
+        label = self.home.github_result_label
+        self.assertIn("Screenshot.py", label.text())
+        self.assertNotIn("notes_app.py", label.text())
+        self.assertIn(choice.NP["accent_hi"], label.styleSheet())
+
+
 if __name__ == "__main__":
     unittest.main()
