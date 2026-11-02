@@ -1793,8 +1793,26 @@ class ManualCardsHome(QWidget):
         self.grid.setVerticalSpacing(12)
         self.grid.setAlignment(Qt.AlignTop)
         self.scroll.setWidget(self.content)
+        # Пустая область сетки/scroll viewport снимает выбор, но дочерние
+        # кнопки и сами карточки обрабатываются их штатными обработчиками.
+        self.content.installEventFilter(self)
+        self.scroll.viewport().installEventFilter(self)
         layout.addWidget(self.scroll, 1)
         self._render()
+
+    def eventFilter(self, watched, event):
+        if (watched is self.content or watched is self.scroll.viewport()) and (
+            event.type() == QEvent.Type.MouseButtonPress
+            and event.button() == Qt.MouseButton.LeftButton
+        ):
+            pos = self.content.mapFromGlobal(event.globalPosition().toPoint())
+            child = self.content.childAt(pos)
+            while child is not None and child is not self.content:
+                if isinstance(child, SelectableChoiceCard):
+                    return super().eventFilter(watched, event)
+                child = child.parentWidget()
+            self.select_card("")
+        return super().eventFilter(watched, event)
 
     @property
     def selected_path(self):
