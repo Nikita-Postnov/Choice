@@ -4333,6 +4333,7 @@ class FriendlyLauncher(QMainWindow):
         self._github_show_result(
             "Обновлено: " + str(len(succeeded)) + "; ошибок: " + str(len(failed)),
             "error" if failed else "success")
+        self._check_card_github_statuses(force=True)
         message = ("Обновлено: " + ", ".join(succeeded) if succeeded else "Ничего не обновлено")
         if failed:
             message += "\n\nОшибки:\n" + "\n".join(failed)
@@ -4510,6 +4511,7 @@ class FriendlyLauncher(QMainWindow):
                 dialog = f"{Path(script).name}\n\nОбновление не требуется: файл актуален."
             self._append_output("> GitHub: " + message)
             self._github_show_result(message)
+            self._check_card_github_statuses(force=True)
             self.statusBar().showMessage("GitHub: " + message, 7000)
             QMessageBox.information(self, "GitHub · Проверка завершена", dialog)
             return
@@ -4559,6 +4561,7 @@ class FriendlyLauncher(QMainWindow):
                     self._github_show_result(
                         f"{path.name}: проверено {checked} файлов, скачано {downloaded}, "
                         f"обновлено {changed}. Обновление установлено.")
+                    self._check_card_github_statuses(force=True)
                     QMessageBox.information(
                         self, "GitHub", "Приложение обновлено целиком.\n"
                         + "Проверено файлов: " + str(checked)
@@ -4588,6 +4591,7 @@ class FriendlyLauncher(QMainWindow):
                     self._editor_load_file(script)
                 self._update_script_preview()
                 self._github_show_result(path.name + ": файл обновлён из GitHub.")
+                self._check_card_github_statuses(force=True)
                 QMessageBox.information(self, "GitHub", "Скрипт обновлён.\nРезервная копия:\n" + str(backup))
             except Exception as exc:
                 self._append_error("! GitHub: " + str(exc))
@@ -4598,6 +4602,7 @@ class FriendlyLauncher(QMainWindow):
             commit = result.get("commit") or "не указан"
             self._append_output("> GitHub: отправлено. Коммит: " + commit)
             self._github_show_result(Path(script).name + ": отправлено в GitHub. Коммит: " + commit)
+            self._check_card_github_statuses(force=True)
             QMessageBox.information(self, "GitHub", "Скрипт отправлен.\nКоммит: " + commit)
         self.statusBar().showMessage("GitHub: операция завершена", 5000)
 
