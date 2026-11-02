@@ -1495,6 +1495,14 @@ class ManualCardsHome(QWidget):
         heading.addWidget(self.add_button)
         layout.addLayout(heading)
 
+        self.github_result_label = QLabel(self)
+        self.github_result_label.setObjectName("ChoiceNotesGitHubResult")
+        self.github_result_label.setWordWrap(True)
+        self.github_result_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.github_result_label.setMinimumHeight(32)
+        self.github_result_label.hide()
+        layout.addWidget(self.github_result_label)
+
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.NoFrame)
@@ -2405,6 +2413,20 @@ class FriendlyLauncher(QMainWindow):
         self.statusBar().addPermanentWidget(self.github_progress_label)
         self.statusBar().addPermanentWidget(self.github_progress_bar)
         self._github_progress_end()
+
+    def _github_show_result(self, message: str, kind: str = "success") -> None:
+        colors = {"success": NP["green"], "error": NP["red"],
+                  "info": NP["accent_hi"]}
+        color = colors.get(kind, NP["text"])
+        label = self.cards_home.github_result_label
+        label.setText("GitHub · " + time.strftime("%H:%M:%S") + " · " + message)
+        label.setToolTip(message)
+        label.setStyleSheet(
+            f"QLabel#ChoiceNotesGitHubResult {{ color: {color};"
+            f" background: {NP['surface']}; border: 1px solid {NP['border']};"
+            " border-radius: 6px; padding: 8px 12px; font-size: 12px; }}"
+        )
+        label.show()
 
     def _github_progress_begin(self, message: str) -> None:
         self.github_progress_label.setText(message)
@@ -3780,6 +3802,7 @@ class FriendlyLauncher(QMainWindow):
                 QMessageBox.warning(self, "GitHub", "Останови запущенный скрипт перед обновлением файла.")
                 return
         self._github_busy = True
+        self._github_show_result("Проверяю " + Path(script).name + "…", "info")
         self._github_progress_begin("Соединяюсь с GitHub…")
         self.action_github_pull.setEnabled(False)
         self.action_github_push.setEnabled(False)
@@ -3854,17 +3877,29 @@ class FriendlyLauncher(QMainWindow):
                 self._github_token = ""
                 choice_token_clear()
             self._append_error("! GitHub: " + problem)
+            self._github_show_result("Ошибка проверки или загрузки: " + str(problem), "error")
             QMessageBox.warning(self, "GitHub · ошибка", problem)
             self.statusBar().showMessage("GitHub: ошибка", 5000)
             return
         script = result["script"]
-        if result["unchanged"] if "unchanged" in result else False:
+        if result.get("unchanged", False):
             stats = result.get("stats") or {}
-            checked = stats.get("checked", 0)
-            message = (f"GitHub: проверено {checked} файлов, новых загрузок нет"
-                       if checked else "GitHub: файл уже актуален")
-            self._append_output("> " + message)
-            self.statusBar().showMessage(message, 7000)
+            if stats.get("checked"):
+                checked = stats["checked"]
+                downloaded = stats.get("downloaded", 0)
+                message = (f"{Path(script).name}: проверено {checked} файлов, "
+                           f"скачано {downloaded}, обновлено 0. "
+                           "Установлена актуальная версия.")
+                dialog = (f"{Path(script).name}\n\nПроверено файлов: {checked}\n"
+                          f"Скачано файлов: {downloaded}\nОбновлено файлов: 0\n\n"
+                          "Обновление не требуется: все файлы совпадают с GitHub.")
+            else:
+                message = f"{Path(script).name}: изменений нет, версия актуальна."
+                dialog = f"{Path(script).name}\n\nОбновление не требуется: файл актуален."
+            self._append_output("> GitHub: " + message)
+            self._github_show_result(message)
+            self.statusBar().showMessage("GitHub: " + message, 7000)
+            QMessageBox.information(self, "GitHub · Проверка завершена", dialog)
             return
         if result["operation"] == "pull":
             bundle = result.get("bundle")
@@ -3886,9 +3921,14 @@ class FriendlyLauncher(QMainWindow):
             if QMessageBox.question(self, "Обновление с GitHub", question,
                                     QMessageBox.Yes | QMessageBox.No,
                                     QMessageBox.No) != QMessageBox.Yes:
+                self._github_show_result(
+                    Path(script).name + ": обновление отменено; локальные файлы не изменены.",
+                    "info")
                 return
             path = Path(script)
             if self._is_same_script_running(script):
+                self._github_show_result(
+                    Path(script).name + ": останови приложение перед установкой.", "error")
                 QMessageBox.warning(self, "GitHub", "Сначала останови выполняющийся скрипт.")
                 return
             import tempfile
@@ -3901,9 +3941,17 @@ class FriendlyLauncher(QMainWindow):
                     if self._editor_file_path == script:
                         self._editor_load_file(script)
                     self._update_script_preview()
+                    stats = result.get("stats") or {}
+                    checked = stats.get("checked", len(bundle))
+                    downloaded = stats.get("downloaded", len(bundle))
+                    self._github_show_result(
+                        f"{path.name}: проверено {checked} файлов, скачано {downloaded}, "
+                        f"обновлено {changed}. Обновление установлено.")
                     QMessageBox.information(
                         self, "GitHub", "Приложение обновлено целиком.\n"
-                        + "Обновлено файлов: " + str(changed)
+                        + "Проверено файлов: " + str(checked)
+                        + "\nСкачано файлов: " + str(downloaded)
+                        + "\nОбновлено файлов: " + str(changed)
                         + "\nРезервная копия: " + str(backup)
                         + "\n\nМожно запускать приложение.")
                     self.statusBar().showMessage("GitHub: пакет обновлён", 5000)
@@ -3927,13 +3975,17 @@ class FriendlyLauncher(QMainWindow):
                 if self._editor_file_path == script:
                     self._editor_load_file(script)
                 self._update_script_preview()
+                self._github_show_result(path.name + ": файл обновлён из GitHub.")
                 QMessageBox.information(self, "GitHub", "Скрипт обновлён.\nРезервная копия:\n" + str(backup))
             except Exception as exc:
                 self._append_error("! GitHub: " + str(exc))
+                self._github_show_result(
+                    Path(script).name + ": ошибка установки — " + str(exc), "error")
                 QMessageBox.warning(self, "GitHub", "Не удалось обновить файл: " + str(exc))
         else:
             commit = result.get("commit") or "не указан"
             self._append_output("> GitHub: отправлено. Коммит: " + commit)
+            self._github_show_result(Path(script).name + ": отправлено в GitHub. Коммит: " + commit)
             QMessageBox.information(self, "GitHub", "Скрипт отправлен.\nКоммит: " + commit)
         self.statusBar().showMessage("GitHub: операция завершена", 5000)
 
