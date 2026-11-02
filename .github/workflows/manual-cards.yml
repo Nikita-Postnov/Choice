@@ -10,6 +10,7 @@ on:
       - tests/test_choice_update_fixes.py
       - tests/test_np_theme.py
       - tests/test_choice_pid_env.py
+      - tests/test_choice_unicode_output.py
       - tests/test_choice_management.py
       - tests/test_choice_card_github_status.py
       - choice.ico
@@ -22,6 +23,7 @@ on:
       - tests/test_choice_update_fixes.py
       - tests/test_np_theme.py
       - tests/test_choice_pid_env.py
+      - tests/test_choice_unicode_output.py
       - tests/test_choice_management.py
       - tests/test_choice_card_github_status.py
       - choice.ico
@@ -74,6 +76,11 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python -m unittest -v tests/test_choice_pid_env.py
+      - name: Test Russian Python process output
+        if: runner.os == 'Windows'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest -v tests/test_choice_unicode_output.py
       - name: Regression tests for Choice management
         if: runner.os == 'Windows'
         env:
