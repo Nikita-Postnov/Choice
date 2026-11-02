@@ -951,8 +951,40 @@ def choice_bundle_relative_path(value: str) -> Path:
     return Path(*parts)
 
 
+def choice_github_request_json(url: str, headers: dict, max_bytes: int,
+                               stage: str) -> object:
+    """Повторяем временные сбои GitHub, сохраняя исходную причину ошибки."""
+    attempts = 3
+    for attempt in range(attempts):
+        try:
+            request = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(request, timeout=25) as response:
+                raw = response.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                raise ValueError("GitHub: слишком большой ответ (" + stage + ")")
+            return json.loads(raw.decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                raise PermissionError(
+                    "GitHub: отказано в доступе (HTTP " + str(exc.code) + ", "
+                    + stage + "). Проверь токен и лимиты API."
+                ) from None
+            if exc.code not in (408, 429, 500, 502, 503, 504):
+                raise RuntimeError("GitHub: HTTP " + str(exc.code) + " (" + stage + ")") from None
+            reason = "HTTP " + str(exc.code)
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+            reason = str(getattr(exc, "reason", None) or exc)
+        if attempt == attempts - 1:
+            raise ConnectionError(
+                "GitHub: " + stage + " — " + reason
+                + " (не удалось после " + str(attempts) + " попыток)"
+            ) from None
+        time.sleep(0.7 * (2 ** attempt))
+    raise ConnectionError("GitHub: запрос не выполнен (" + stage + ")")
+
+
 def choice_github_directory(config: dict, token: str, remote_path: str) -> list[dict]:
-    """Получаем каталог GitHub Contents API с ограничением размера ответа."""
+    """Получаем каталог GitHub Contents API с повторами временных сетевых сбоев."""
     quoted = "/".join(urllib.parse.quote(part, safe="") for part in remote_path.split("/"))
     url = ("https://api.github.com/repos/" + config["owner"] + "/" + config["repo"]
            + "/contents/" + quoted + "?" + urllib.parse.urlencode({"ref": config["branch"]}))
@@ -961,13 +993,7 @@ def choice_github_directory(config: dict, token: str, remote_path: str) -> list[
                "X-GitHub-Api-Version": "2022-11-28"}
     if token:
         headers["Authorization"] = "Bearer " + token.strip()
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=25) as response:
-            listing = json.loads(response.read(1_500_000).decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        raise RuntimeError("GitHub: каталог пакета недоступен (HTTP " + str(exc.code) + ")") from None
-    except (urllib.error.URLError, TimeoutError) as exc:
-        raise ConnectionError("Нет соединения с GitHub при загрузке пакета") from exc
+    listing = choice_github_request_json(url, headers, 1_500_000, "каталог " + remote_path)
     if not isinstance(listing, list) or len(listing) > CHOICE_BUNDLE_MAX_FILES:
         raise ValueError("Некорректный список файлов пакета в GitHub")
     return listing
@@ -985,13 +1011,7 @@ def choice_github_blob(config: dict, token: str, sha: str) -> bytes:
                "X-GitHub-Api-Version": "2022-11-28"}
     if token:
         headers["Authorization"] = "Bearer " + token.strip()
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=25) as response:
-            data = json.loads(response.read(11_000_000).decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        raise RuntimeError("GitHub: файл пакета недоступен (HTTP " + str(exc.code) + ")") from None
-    except (urllib.error.URLError, TimeoutError) as exc:
-        raise ConnectionError("Нет соединения с GitHub при загрузке файла пакета") from exc
+    data = choice_github_request_json(url, headers, 11_000_000, "файл " + sha[:12])
     if not isinstance(data, dict) or data.get("encoding") != "base64":
         raise ValueError("GitHub вернул неверный формат файла")
     payload = base64.b64decode(data.get("content", ""), validate=False)
