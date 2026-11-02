@@ -6,6 +6,7 @@ on:
     paths:
       - Choice.pyw
       - tests/test_manual_cards.py
+      - tests/test_home_card_context_menu.py
       - tests/test_github_token.py
       - tests/test_choice_update_fixes.py
       - tests/test_np_theme.py
@@ -19,6 +20,7 @@ on:
     paths:
       - Choice.pyw
       - tests/test_manual_cards.py
+      - tests/test_home_card_context_menu.py
       - tests/test_github_token.py
       - tests/test_choice_update_fixes.py
       - tests/test_np_theme.py
@@ -51,6 +53,11 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python -m unittest -v tests/test_manual_cards.py
+      - name: Test home card context menu and actions
+        if: runner.os == 'Windows'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest -v tests/test_home_card_context_menu.py
       - name: Test card selection, process stop and GitHub progress
         if: runner.os == 'Windows'
         env:
