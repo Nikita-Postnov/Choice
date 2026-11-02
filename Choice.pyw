@@ -29,6 +29,7 @@ import urllib.request
 import ctypes
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -504,6 +505,15 @@ def program_for_script(script: str, py: str) -> str:
         if exe.is_file():
             return str(exe)
     return py
+
+
+def choice_is_informational_stderr(line: str) -> bool:
+    """Python logging по умолчанию пишет INFO/DEBUG в stderr: это не ошибки."""
+    return bool(re.match(
+        r"^\s*(?:(?:\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[,.]\d+)?\s+)"
+        r"|(?:\[[^\]]+\]\s+))?(?:DEBUG|INFO|NOTSET)\b",
+        line, re.IGNORECASE,
+    ))
 
 
 def choice_output_encoding(env: QProcessEnvironment) -> str:
@@ -1945,6 +1955,7 @@ class FriendlyLauncher(QMainWindow):
         self._watchdog_failures = {}
         self._psutil_procs = {}
         self._output_decoders = {}
+        self._stderr_line_buffers = {}
         self._proc_resource_cache = {}
         self._last_resource_sample = 0.0
         self._home_running_signature = None
@@ -5020,6 +5031,7 @@ class FriendlyLauncher(QMainWindow):
         self._pending_restarts.clear()
         self._psutil_procs.clear()
         self._output_decoders.clear()
+        self._stderr_line_buffers.clear()
 
     # ------------------------------------------------------------
     # Вывод процессов
@@ -5047,21 +5059,36 @@ class FriendlyLauncher(QMainWindow):
             self._output_decoders.pop(key, None)
         return text
 
+    def _route_stderr_line(self, rid: int, line: str) -> None:
+        prefix = self._proc_prefix(rid)
+        message = f"{prefix} {line}" if line else prefix
+        if choice_is_informational_stderr(line):
+            self._append_output(message)
+            return
+        self._append_error(message)
+        try:
+            if self.output_tabs.count() >= 2:
+                keywords = ("traceback", "error", "exception", "fatal", "критическ")
+                if any(word in line.lower() for word in keywords):
+                    self.output_tabs.setCurrentIndex(1)
+        except Exception:
+            pass
+
     def _show_process_output(self, rid: int, channel: str, text: str) -> None:
         if not text:
             return
-        prefix = self._proc_prefix(rid)
-        writer = self._append_output if channel == "stdout" else self._append_error
-        for line in text.splitlines():
-            writer(f"{prefix} {line}" if line else prefix)
-        if channel == "stderr":
-            try:
-                if self.output_tabs.count() >= 2:
-                    keywords = ("traceback", "error", "exception", "fatal", "критическ")
-                    if any(word in text.lower() for word in keywords):
-                        self.output_tabs.setCurrentIndex(1)
-            except Exception:
-                pass
+        if channel == "stdout":
+            prefix = self._proc_prefix(rid)
+            for line in text.splitlines():
+                self._append_output(f"{prefix} {line}" if line else prefix)
+            return
+        pending = self._stderr_line_buffers.get(rid, "") + text
+        lines = pending.split("\n")
+        self._stderr_line_buffers[rid] = lines.pop()
+        for line in lines:
+            self._route_stderr_line(rid, line.rstrip("\r"))
+        if len(self._stderr_line_buffers[rid]) > 65536:
+            self._route_stderr_line(rid, self._stderr_line_buffers.pop(rid))
 
     def _on_stdout(self, rid: int) -> None:
         p = self.processes.get(rid)
@@ -5086,6 +5113,9 @@ class FriendlyLauncher(QMainWindow):
             if (rid, channel) in self._output_decoders:
                 rest = self._decode_process_output(rid, channel, b"", final=True)
                 self._show_process_output(rid, channel, rest)
+        pending = self._stderr_line_buffers.pop(rid, "")
+        if pending:
+            self._route_stderr_line(rid, pending.rstrip("\r"))
 
     def _on_finished(self, rid: int, exit_code: int, exit_status: QProcess.ExitStatus) -> None:
         self._flush_process_output(rid)
