@@ -32,6 +32,7 @@ import os
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -1595,6 +1596,30 @@ def choice_load_custom_icon(source: str | Path, size: int = 128) -> QPixmap:
     return pixmap if not pixmap.isNull() else QPixmap()
 
 
+def choice_windows_ico_for_png(png_file: str | Path) -> Path:
+    """Windows ICO с PNG-кадром для ярлыков; не требует Pillow/установки."""
+    source = Path(png_file)
+    data = source.read_bytes()
+    if not data.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+        raise ValueError("Для ярлыка нужен корректный PNG-файл.")
+    image = QPixmap(str(source))
+    if image.isNull() or not (1 <= image.width() <= 256 and 1 <= image.height() <= 256):
+        raise ValueError("Неверный размер PNG для значка Windows.")
+    ico = source.with_suffix(".ico")
+    tmp = ico.with_suffix(".ico.tmp")
+    header = struct.pack("<HHH", 0, 1, 1)
+    entry = struct.pack(
+        "<BBBBHHII", image.width() % 256, image.height() % 256,
+        0, 0, 1, 32, len(data), 22,
+    )
+    try:
+        tmp.write_bytes(header + entry + data)
+        os.replace(tmp, ico)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return ico
+
+
 def choice_save_custom_icon(script: str, icon_file: str | Path) -> Path:
     """Хранит копию PNG внутри Data, обеспечивая переносимость папки Choice."""
     image = choice_load_custom_icon(icon_file, 256)
@@ -1616,6 +1641,7 @@ def choice_save_custom_icon(script: str, icon_file: str | Path) -> Path:
         if not image.save(str(temporary), "PNG"):
             raise OSError("Qt не смог сохранить изображение в PNG.")
         os.replace(temporary, target)
+        choice_windows_ico_for_png(target)
     finally:
         temporary.unlink(missing_ok=True)
     return target
@@ -4923,11 +4949,20 @@ class FriendlyLauncher(QMainWindow):
         if not script:
             return None
         raw = ((self.settings.per_script_icon or {}).get(script, "") or "").strip()
-        if raw:
-            p = Path(raw)
-            if p.exists():
-                return str(p)
-        return None
+        if not raw:
+            return None
+        path = Path(raw)
+        if not path.is_file():
+            return None
+        if path.suffix.casefold() == ".png":
+            ico = path.with_suffix(".ico")
+            if ico.is_file():
+                return str(ico)
+            try:
+                return str(choice_windows_ico_for_png(path))
+            except (ValueError, OSError):
+                return None
+        return str(path)
 
     # ------------------------------------------------------------
     # Превью / статус
