@@ -916,6 +916,220 @@ def github_api_script(config: dict, token: str, *, updated: bytes | None = None,
 
 
 
+
+#НП: Описываем многомодульные приложения явно: чужой каталог из GitHub не обновляем.
+CHOICE_GITHUB_BUNDLES = {
+    ("nikita-postnov", "code", "other_dev/notes_app.py"): "Other_dev/noteapp",
+}
+CHOICE_BUNDLE_MAX_FILES = 100
+CHOICE_BUNDLE_MAX_TOTAL = 16_000_000
+CHOICE_BUNDLE_MAX_FILE = 8_000_000
+CHOICE_BUNDLE_ALLOWED = {".py", ".pyw", ".json", ".toml", ".txt", ".ico", ".png", ".svg"}
+
+
+def choice_bundle_root(config: dict, script: str) -> str | None:
+    key = (config["owner"].lower(), config["repo"].lower(), config["path"].lower())
+    if Path(script).name.lower() != "notes_app.py":
+        return None
+    return CHOICE_GITHUB_BUNDLES.get(key)
+
+
+def choice_bundle_relative_path(value: str) -> Path:
+    """Отсекаем неожиданные пути и служебные файлы до записи на диск."""
+    from pathlib import PurePosixPath
+    if not isinstance(value, str) or len(value) > 260 or "\" in value or ":" in value:
+        raise ValueError("Недопустимый путь внутри пакета")
+    parsed = PurePosixPath(value)
+    parts = parsed.parts
+    if (not parts or parsed.is_absolute() or len(parts) > 8
+            or any(part in (".", "..") or part.startswith(".") for part in parts)
+            or parts[0].lower() != "noteapp"
+            or any(part.lower() in ("data", "notes", "runtime", "__pycache__", ".git") for part in parts[:-1])
+            or parsed.suffix.lower() not in CHOICE_BUNDLE_ALLOWED):
+        raise ValueError("Небезопасный путь файла пакета: " + value)
+    return Path(*parts)
+
+
+def choice_github_directory(config: dict, token: str, remote_path: str) -> list[dict]:
+    """Получаем каталог GitHub Contents API с ограничением размера ответа."""
+    quoted = "/".join(urllib.parse.quote(part, safe="") for part in remote_path.split("/"))
+    url = ("https://api.github.com/repos/" + config["owner"] + "/" + config["repo"]
+           + "/contents/" + quoted + "?" + urllib.parse.urlencode({"ref": config["branch"]}))
+    headers = {"Accept": "application/vnd.github+json",
+               "User-Agent": "Choice-Portable-GitHub",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    if token:
+        headers["Authorization"] = "Bearer " + token.strip()
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=25) as response:
+            listing = json.loads(response.read(1_500_000).decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError("GitHub: каталог пакета недоступен (HTTP " + str(exc.code) + ")") from None
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise ConnectionError("Нет соединения с GitHub при загрузке пакета") from exc
+    if not isinstance(listing, list) or len(listing) > CHOICE_BUNDLE_MAX_FILES:
+        raise ValueError("Некорректный список файлов пакета в GitHub")
+    return listing
+
+
+def choice_github_blob(config: dict, token: str, sha: str) -> bytes:
+    """Получаем неизменяемый Git blob и проверяем SHA-1 от содержимого."""
+    import re
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("Недопустимая контрольная сумма GitHub")
+    url = ("https://api.github.com/repos/" + config["owner"] + "/" + config["repo"]
+           + "/git/blobs/" + sha)
+    headers = {"Accept": "application/vnd.github+json",
+               "User-Agent": "Choice-Portable-GitHub",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    if token:
+        headers["Authorization"] = "Bearer " + token.strip()
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=25) as response:
+            data = json.loads(response.read(11_000_000).decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError("GitHub: файл пакета недоступен (HTTP " + str(exc.code) + ")") from None
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise ConnectionError("Нет соединения с GitHub при загрузке файла пакета") from exc
+    if not isinstance(data, dict) or data.get("encoding") != "base64":
+        raise ValueError("GitHub вернул неверный формат файла")
+    payload = base64.b64decode(data.get("content", ""), validate=False)
+    if (len(payload) > CHOICE_BUNDLE_MAX_FILE
+            or hashlib.sha1(b"blob " + str(len(payload)).encode("ascii") + b"\0" + payload).hexdigest() != sha):
+        raise ValueError("Файл пакета повреждён или превышен лимит размера")
+    return payload
+
+
+def choice_fetch_github_bundle(config: dict, token: str, script: str,
+                               primary: bytes) -> dict[str, bytes] | None:
+    """Сначала скачиваем и проверяем все модули. Локальные файлы пока не меняем."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    root = choice_bundle_root(config, script)
+    if root is None:
+        return None
+    pending = [root]
+    found: dict[str, str] = {}
+    while pending:
+        directory = pending.pop()
+        if directory != root and not directory.startswith(root + "/"):
+            raise ValueError("Выход за пределы каталога приложения")
+        if directory.count("/") - root.count("/") > 5:
+            raise ValueError("Слишком глубокая структура пакета")
+        for entry in choice_github_directory(config, token, directory):
+            remote = entry.get("path")
+            if not isinstance(remote, str) or not remote.startswith(root + "/"):
+                raise ValueError("GitHub вернул путь за пределами пакета")
+            relative = "noteapp/" + remote[len(root) + 1:]
+            if entry.get("type") == "dir":
+                choice_bundle_relative_path(relative + "/__init__.py")
+                pending.append(remote)
+            elif entry.get("type") == "file":
+                key = choice_bundle_relative_path(relative).as_posix()
+                if key in found or not isinstance(entry.get("sha"), str):
+                    raise ValueError("Повтор или повреждённая запись в каталоге GitHub")
+                if int(entry.get("size", -1)) < 0 or int(entry["size"]) > CHOICE_BUNDLE_MAX_FILE:
+                    raise ValueError("Недопустимый размер файла пакета")
+                found[key] = entry["sha"]
+            else:
+                raise ValueError("Неподдерживаемый тип файла внутри приложения")
+            if len(found) + len(pending) > CHOICE_BUNDLE_MAX_FILES:
+                raise ValueError("Слишком много файлов в пакете")
+    for required in ("noteapp/__init__.py", "noteapp/app/__init__.py"):
+        if required not in found:
+            raise ValueError("Неполный пакет заметок на GitHub: " + required)
+    files = {Path(script).name: primary}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = {pool.submit(choice_github_blob, config, token, sha): path
+                for path, sha in found.items()}
+        total = len(primary)
+        for future in as_completed(jobs):
+            value = future.result()
+            total += len(value)
+            if total > CHOICE_BUNDLE_MAX_TOTAL:
+                raise ValueError("Размер пакета превышает безопасный лимит")
+            files[jobs[future]] = value
+    for path, payload in files.items():
+        if path.endswith((".py", ".pyw")):
+            compile(payload.decode("utf-8-sig"), path, "exec", dont_inherit=True)
+    return files
+
+
+def choice_install_github_bundle(script: str, files: dict[str, bytes], *,
+                                 replace=None) -> tuple[Path | None, int]:
+    """Резервируем все изменяемые файлы и откатываем ВСЁ при ошибке замены."""
+    import datetime
+    import tempfile
+    root = Path(script).resolve().parent
+    main = Path(script).name
+    if main not in files or not Path(script).is_file():
+        raise ValueError("Не найден основной скрипт")
+    changes = {}
+    for label, payload in files.items():
+        if label != main:
+            relative = choice_bundle_relative_path(label)
+        else:
+            relative = Path(main)
+        target = root / relative
+        if (target.is_symlink()
+                or any(parent.is_symlink() for parent in list(target.parents) if parent != root and root in parent.parents)
+                or not target.resolve().is_relative_to(root)):
+            raise ValueError("Обновление через символическую ссылку запрещено: " + label)
+        if not isinstance(payload, bytes):
+            raise ValueError("Некорректное содержимое обновления")
+        if target.suffix.lower() in (".py", ".pyw"):
+            compile(payload.decode("utf-8-sig"), str(relative), "exec", dont_inherit=True)
+        if not target.is_file() or target.read_bytes() != payload:
+            changes[relative] = payload
+    if not changes:
+        return None, 0
+    backup = root / ".choice_backups" / (
+        "bundle_" + Path(main).stem + "_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f"))
+    staged = {}
+    installed = []
+    swap = replace or os.replace
+    with tempfile.TemporaryDirectory(prefix=".choice_git_stage_", dir=root) as directory:
+        stage = Path(directory)
+        for relative, payload in changes.items():
+            destination = stage / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(payload)
+            staged[relative] = destination
+        backup.mkdir(parents=True, exist_ok=False)
+        try:
+            existed = []
+            for relative in changes:
+                target = root / relative
+                if target.exists():
+                    saved = backup / relative
+                    saved.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(target, saved)
+                    existed.append(relative.as_posix())
+            manifest = {"existing": existed,
+                        "changed": [path.as_posix() for path in changes]}
+            (backup / "manifest.json").write_text(
+                json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+            for relative in changes:
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                swap(staged[relative], target)
+                installed.append(relative)
+        except Exception as error:
+            for relative in reversed(installed):
+                target = root / relative
+                saved = backup / relative
+                try:
+                    if saved.is_file():
+                        shutil.copy2(saved, target)
+                    else:
+                        target.unlink(missing_ok=True)
+                except Exception as rollback_error:
+                    raise RuntimeError("Откат не завершён: " + str(rollback_error)
+                                       + ". Резервная копия: " + str(backup)) from error
+            raise RuntimeError("Обновление отменено, прежние файлы восстановлены: " + str(error)) from error
+    return backup, len(changes)
+
+
+
 def choice_token_path() -> Path:
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return Path(base) / "Choice" / "github_token.dpapi"
