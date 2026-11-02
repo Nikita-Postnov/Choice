@@ -158,7 +158,8 @@ class GitHubCardUITests(unittest.TestCase):
         self.window._card_github_check_finished({
             str(self.script): {"state": "current"}}, None)
         self.unknown.unlink()
-        self.window._check_card_github_statuses()
+        with patch.object(choice.threading, "Thread"):
+            self.window._check_card_github_statuses()
         self.assertIn("файл не найден", self.label(self.unknown).text())
 
     def test_worker_network_error_is_rendered_not_current(self):
