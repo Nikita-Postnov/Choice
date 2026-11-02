@@ -444,7 +444,7 @@ RUNTIME_DIRNAME = "Runtime"
 PORTABLE_LOG: list[str] = []
 
 _PATH_FIELDS = ("python_executable", "scripts_folder", "last_script_path", "last_workdir")
-_LIST_FIELDS = ("autostart_scripts", "favorites", "home_cards")
+_LIST_FIELDS = ("autostart_scripts", "favorites", "home_cards", "resume_after_update")
 _KEYED_FIELDS = (
     "per_script_workdir", "per_script_args", "per_script_shortcut", "per_script_icon",
     "per_script_hotkey", "per_script_tags", "per_script_watchdog", "github_scripts",
@@ -606,6 +606,14 @@ def portable_load(data: dict, cfg_path: Path) -> dict:
             out[key2] = val
         data[k] = out
 
+    profiles = data.get("launch_profiles")
+    if isinstance(profiles, dict):
+        data["launch_profiles"] = {
+            name: [conv(path) for path in paths if isinstance(path, str)]
+            for name, paths in profiles.items()
+            if isinstance(name, str) and isinstance(paths, list)
+        }
+
     recent = data.get("recent_runs")
     if isinstance(recent, list):
         out = []
@@ -657,6 +665,13 @@ def portable_dump(data: dict) -> dict:
         out[k] = {
             to_portable(key): (to_portable(v) if k in _VALUE_PATH_FIELDS and isinstance(v, str) else v)
             for key, v in d.items()
+        }
+    profiles = out.get("launch_profiles") or {}
+    if isinstance(profiles, dict):
+        out["launch_profiles"] = {
+            name: [to_portable(path) for path in paths if isinstance(path, str)]
+            for name, paths in profiles.items()
+            if isinstance(name, str) and isinstance(paths, list)
         }
     recent = []
     for r in out.get("recent_runs") or []:
@@ -959,6 +974,22 @@ CHOICE_BUNDLE_MAX_FILES = 100
 CHOICE_BUNDLE_MAX_TOTAL = 16_000_000
 CHOICE_BUNDLE_MAX_FILE = 8_000_000
 CHOICE_BUNDLE_ALLOWED = {".py", ".pyw", ".json", ".toml", ".txt", ".ico", ".png", ".svg"}
+
+
+def choice_known_github_source(script: str) -> dict | None:
+    name = Path(script).name.casefold()
+    known = {
+        "nicholas.py": ("Nicholas", "Nicholas.py"),
+        "notes_app.py": ("CODE", "Other_dev/notes_app.py"),
+        "screenshot.py": ("CODE", "Other_dev/screenshot.py"),
+        "laptop_care.py": ("CODE", "Other_dev/laptop_care.py"),
+        "language_indicator.py": ("CODE", "Other_dev/Language_indicator.py"),
+        "punto_like_work_safe.py": ("CODE", "Other_dev/punto_like_work_safe.py"),
+    }
+    if name not in known:
+        return None
+    repo, remote = known[name]
+    return {"owner": "Nikita-Postnov", "repo": repo, "branch": "main", "path": remote}
 
 
 def choice_bundle_root(config: dict, script: str) -> str | None:
@@ -1804,6 +1835,10 @@ class FriendlyLauncher(QMainWindow):
         self._self_update_busy = False
         self._choice_check_signal = ChoiceGitHubSignal(self)
         self._choice_check_signal.finished.connect(self._choice_update_check_finished)
+        self._bulk_signal = ChoiceGitHubSignal(self)
+        self._bulk_signal.finished.connect(self._bulk_update_finished)
+        self._bulk_signal.progress.connect(self._github_progress_update)
+        self._bulk_busy = False
         self._choice_check_busy = False
         self._choice_check_had_result = False
         self._choice_check_last_started = 0.0
@@ -2506,6 +2541,9 @@ class FriendlyLauncher(QMainWindow):
         self.addToolBar(github_bar)
         github_bar.addAction(self.action_github_pull)
         github_bar.addAction(self.action_github_push)
+        self.action_github_all = QAction("Проверить все обновления", self)
+        self.action_github_all.triggered.connect(self._bulk_update_start)
+        github_bar.addAction(self.action_github_all)
         github_bar.addSeparator()
         github_bar.addAction(self.action_open_folder)
         github_bar.addAction(self.action_open_config)
@@ -3985,6 +4023,125 @@ class FriendlyLauncher(QMainWindow):
         self._append_output("> Choice: обновление подготовлено, закрываю лаунчер")
         self._tray_quit()
 
+    def _bulk_update_start(self) -> None:
+        if self._bulk_busy or self._github_busy or self._self_update_busy:
+            QMessageBox.information(self, "Обновления", "Дождись завершения текущей операции.")
+            return
+        paths = list(dict.fromkeys(
+            list(self.settings.home_cards or []) +
+            list((self.settings.github_scripts or {}).keys())))
+        targets = []
+        for script in paths:
+            if not isinstance(script, str) or not Path(script).is_file():
+                continue
+            config = (self.settings.github_scripts or {}).get(script) or choice_known_github_source(script)
+            if not config:
+                continue
+            try:
+                config = github_validate_config(config)
+            except ValueError:
+                continue
+            targets.append((script, config))
+        if not targets:
+            QMessageBox.information(self, "Обновления",
+                "Нет приложений с привязкой к GitHub. Добавь карточку или настрой GitHub для скрипта.")
+            return
+        if len(targets) > 32:
+            QMessageBox.warning(self, "Обновления", "Слишком много приложений для одной проверки (максимум 32).")
+            return
+        self._bulk_busy = True
+        self.action_github_all.setEnabled(False)
+        self._github_progress_begin("Проверяю версии приложений…")
+        threading.Thread(target=self._bulk_update_worker,
+                         args=(targets, choice_token_read()), daemon=True).start()
+
+    def _bulk_update_worker(self, targets, token) -> None:
+        updates = []
+        errors = []
+        current = []
+        try:
+            for index, (script, config) in enumerate(targets, 1):
+                label = Path(script).name
+                self._bulk_signal.progress.emit(index-1, len(targets),
+                                               "Проверяю " + label)
+                try:
+                    local = Path(script)
+                    if choice_bundle_root(config, script):
+                        stats = {}
+                        files = choice_fetch_github_bundle_incremental(config, token, script,
+                                                                      stats=stats)
+                        changed = any(
+                            not (local.parent / rel).is_file()
+                            or (local.parent / rel).read_bytes() != data
+                            for rel, data in files.items())
+                    else:
+                        payload = github_api_script(config, token)["content"]
+                        compile(payload.decode("utf-8-sig"), script, "exec")
+                        files = {local.name: payload}
+                        changed = local.read_bytes() != payload
+                    if changed:
+                        updates.append((script, files))
+                    else:
+                        current.append(label)
+                except Exception as exc:
+                    errors.append(label + ": " + str(exc))
+            self._bulk_signal.progress.emit(len(targets), len(targets), "Проверка завершена")
+            self._bulk_signal.finished.emit(
+                {"updates": updates, "current": current, "errors": errors}, None)
+        except Exception as exc:
+            self._bulk_signal.finished.emit(None, str(exc))
+
+    def _bulk_update_finished(self, result, problem) -> None:
+        self._bulk_busy = False
+        self.action_github_all.setEnabled(True)
+        self._github_progress_end()
+        if problem:
+            QMessageBox.warning(self, "Обновления", str(problem))
+            return
+        updates = result["updates"]
+        errors = result["errors"]
+        running = [script for script, _ in updates if self._is_same_script_running(script)]
+        ready = [(script, files) for script, files in updates if script not in running]
+        if self._editor_file_path and self.code_editor.document().isModified():
+            ready = [(script, files) for script, files in ready
+                     if script != self._editor_file_path]
+        info = (f"Проверено приложений: {len(updates) + len(result['current']) + len(errors)}\n"
+                f"Актуальных: {len(result['current'])}\n"
+                f"Есть обновления: {len(updates)}\n"
+                f"Можно обновить сейчас: {len(ready)}")
+        if running:
+            info += "\n\nОстанови перед обновлением: " + ", ".join(Path(s).name for s in running)
+        if errors:
+            info += "\n\nОшибки:\n" + "\n".join(errors[:8])
+        if not ready:
+            self._github_show_result("Проверка всех обновлений завершена", "info")
+            QMessageBox.information(self, "Менеджер обновлений", info)
+            return
+        info += "\n\nУстановить обновления остановленных приложений?"
+        if QMessageBox.question(self, "Менеджер обновлений", info,
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        succeeded, failed = [], []
+        for script, files in ready:
+            if self._is_same_script_running(script):
+                failed.append(Path(script).name + ": запущено")
+                continue
+            try:
+                backup, count = choice_install_github_bundle(script, files)
+                if count:
+                    succeeded.append(Path(script).name)
+                if self._editor_file_path == script:
+                    self._editor_load_file(script)
+            except Exception as exc:
+                failed.append(Path(script).name + ": " + str(exc))
+        self._github_show_result(
+            "Обновлено: " + str(len(succeeded)) + "; ошибок: " + str(len(failed)),
+            "error" if failed else "success")
+        message = ("Обновлено: " + ", ".join(succeeded) if succeeded else "Ничего не обновлено")
+        if failed:
+            message += "\n\nОшибки:\n" + "\n".join(failed)
+        QMessageBox.information(self, "Менеджер обновлений", message)
+
     def _github_configure_current(self) -> bool:
         script = self._current_script_path()
         if not script or not Path(script).is_file():
@@ -4018,9 +4175,8 @@ class FriendlyLauncher(QMainWindow):
             QMessageBox.warning(self, "GitHub", "Во встроенном редакторе есть несохранённые изменения. Сначала нажми «Сохранить».")
             return
         config = (self.settings.github_scripts or {}).get(script)
-        if not config and Path(script).name.lower() == "notes_app.py":
-            config = {"owner": "Nikita-Postnov", "repo": "CODE",
-                      "branch": "main", "path": "Other_dev/notes_app.py"}
+        if not config:
+            config = choice_known_github_source(script)
             self.settings.github_scripts = self.settings.github_scripts or {}
             self.settings.github_scripts[script] = config
             self._save_settings()
