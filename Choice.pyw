@@ -4889,9 +4889,11 @@ class FriendlyLauncher(QMainWindow):
 
         self.settings.per_script_icon = self.settings.per_script_icon or {}
         previous = (self.settings.per_script_icon.get(script, "") or "").strip()
+        icon_cache_dir = app_folder() / DATA_DIRNAME / "choice_icons"
         start_dir = (
             str(Path(previous).parent)
-            if previous and Path(previous).exists()
+            if previous and Path(previous).is_file()
+            and Path(previous).parent != icon_cache_dir
             else str(Path(script).resolve().parent)
         )
         path, _ = QFileDialog.getOpenFileName(
