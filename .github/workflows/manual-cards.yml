@@ -45,6 +45,11 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python -m unittest -v tests/test_manual_cards.py
+      - name: Test card selection, process stop and GitHub progress
+        if: runner.os == 'Windows'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest -v tests/test_card_toolbar_selection.py
       - name: Test GitHub token storage
         if: runner.os == 'Windows'
         env:

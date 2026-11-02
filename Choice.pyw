@@ -92,6 +92,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QSizePolicy,
     QSplitter,
@@ -1001,7 +1002,7 @@ def choice_github_blob(config: dict, token: str, sha: str) -> bytes:
 
 
 def choice_fetch_github_bundle(config: dict, token: str, script: str,
-                               primary: bytes) -> dict[str, bytes] | None:
+                               primary: bytes, progress=None) -> dict[str, bytes] | None:
     """Сначала скачиваем и проверяем все модули. Локальные файлы пока не меняем."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
     root = choice_bundle_root(config, script)
@@ -1009,12 +1010,16 @@ def choice_fetch_github_bundle(config: dict, token: str, script: str,
         return None
     pending = [root]
     found: dict[str, str] = {}
+    if progress:
+        progress(0, 0, "Получаю список модулей noteapp…")
     while pending:
         directory = pending.pop()
         if directory != root and not directory.startswith(root + "/"):
             raise ValueError("Выход за пределы каталога приложения")
         if directory.count("/") - root.count("/") > 5:
             raise ValueError("Слишком глубокая структура пакета")
+        if progress:
+            progress(0, 0, "Проверяю каталог " + directory + "…")
         for entry in choice_github_directory(config, token, directory):
             remote = entry.get("path")
             if not isinstance(remote, str) or not remote.startswith(root + "/"):
@@ -1038,6 +1043,10 @@ def choice_fetch_github_bundle(config: dict, token: str, script: str,
         if required not in found:
             raise ValueError("Неполный пакет заметок на GitHub: " + required)
     files = {Path(script).name: primary}
+    count = 1
+    total_count = len(found) + 1
+    if progress:
+        progress(count, total_count, "Загружен " + Path(script).name)
     with ThreadPoolExecutor(max_workers=4) as pool:
         jobs = {pool.submit(choice_github_blob, config, token, sha): path
                 for path, sha in found.items()}
@@ -1048,6 +1057,11 @@ def choice_fetch_github_bundle(config: dict, token: str, script: str,
             if total > CHOICE_BUNDLE_MAX_TOTAL:
                 raise ValueError("Размер пакета превышает безопасный лимит")
             files[jobs[future]] = value
+            count += 1
+            if progress:
+                progress(count, total_count, "Загружен " + jobs[future])
+    if progress:
+        progress(total_count, total_count, "Проверяю синтаксис пакета…")
     for path, payload in files.items():
         if path.endswith((".py", ".pyw")):
             compile(payload.decode("utf-8-sig"), path, "exec", dont_inherit=True)
@@ -1212,6 +1226,7 @@ def choice_token_clear() -> None:
 
 class ChoiceGitHubSignal(QObject):
     finished = Signal(object, object)
+    progress = Signal(int, int, str)
 
 
 class ChoiceGitHubSettingsDialog(QDialog):
@@ -1321,6 +1336,7 @@ class SelectableChoiceCard(QFrame):
 class ManualCardsHome(QWidget):
     addRequested = Signal()
     launchRequested = Signal(str)
+    stopRequested = Signal(str)
     removeRequested = Signal(str)
     selectionChanged = Signal(str)
 
@@ -1395,6 +1411,10 @@ class ManualCardsHome(QWidget):
     def _launch_card(self, path):
         self.select_card(path)
         self.launchRequested.emit(path)
+
+    def _stop_card(self, path):
+        self.select_card(path)
+        self.stopRequested.emit(path)
 
     def set_cards(self, paths, active, icons):
         paths = list(paths)
@@ -1497,11 +1517,14 @@ class ManualCardsHome(QWidget):
         column.addWidget(status)
 
         actions = QHBoxLayout()
-        launch = QPushButton("▶ Запустить", tile)
-        launch.setEnabled(found and not active)
-        launch.setToolTip("Приложение уже работает" if active else "Запустить программу")
-        launch.clicked.connect(lambda checked=False, p=path: self._launch_card(p))
-        actions.addWidget(launch, 1)
+        action = QPushButton("■ Остановить" if active else "▶ Запустить", tile)
+        action.setObjectName("ChoiceCardAction")
+        action.setEnabled(active or found)
+        action.setToolTip("Остановить это приложение" if active else "Запустить программу")
+        action.clicked.connect(
+            lambda checked=False, p=path, running=active:
+                self._stop_card(p) if running else self._launch_card(p))
+        actions.addWidget(action, 1)
         remove = QPushButton("×", tile)
         remove.setFixedWidth(35)
         remove.setToolTip("Убрать только карточку (файл не удаляется)")
@@ -1532,8 +1555,10 @@ class FriendlyLauncher(QMainWindow):
         self._github_busy = False
         self._github_signal = ChoiceGitHubSignal(self)
         self._github_signal.finished.connect(self._github_finished)
+        self._github_signal.progress.connect(self._github_progress_update)
         self._self_update_signal = ChoiceGitHubSignal(self)
         self._self_update_signal.finished.connect(self._self_update_finished)
+        self._self_update_signal.progress.connect(self._github_progress_update)
         self._self_update_busy = False
         self._choice_check_signal = ChoiceGitHubSignal(self)
         self._choice_check_signal.finished.connect(self._choice_update_check_finished)
@@ -2041,17 +2066,21 @@ class FriendlyLauncher(QMainWindow):
         name = Path(script).name if script else "process"
         return f"[#{dn} {name}]"
 
+    def _run_ids_for_script(self, script: str) -> list[int]:
+        if not script:
+            return []
+        target = str(Path(script).resolve(strict=False)).casefold()
+        return [
+            rid for rid, info in self.proc_info.items()
+            if info.get("script")
+            and str(Path(info["script"]).resolve(strict=False)).casefold() == target
+            and rid in self.processes
+            and self.processes[rid].state() != QProcess.NotRunning
+        ]
+
     def _selected_run_ids(self) -> list[int]:
         if hasattr(self, "main_pages") and self.main_pages.currentWidget() is self.cards_home:
-            chosen = self.cards_home.selected_path
-            if not chosen:
-                return []
-            return [
-                rid for rid, info in self.proc_info.items()
-                if str(info.get("script") or "").casefold() == chosen.casefold()
-                and rid in self.processes
-                and self.processes[rid].state() != QProcess.NotRunning
-            ]
+            return self._run_ids_for_script(self.cards_home.selected_path)
         ids = []
         for it in self.running_list.selectedItems():
             rid = it.data(Qt.UserRole)
@@ -2233,6 +2262,48 @@ class FriendlyLauncher(QMainWindow):
         self.choice_update_button = button
         self.statusBar().addPermanentWidget(button)
 
+        self.github_progress_label = QLabel(self)
+        self.github_progress_label.setStyleSheet(f"color: {NP['text']}; font-size: 11px;")
+        self.github_progress_label.setMinimumWidth(175)
+        self.github_progress_label.setMaximumWidth(330)
+        self.github_progress_bar = QProgressBar(self)
+        self.github_progress_bar.setObjectName("ChoiceGitHubProgress")
+        self.github_progress_bar.setTextVisible(True)
+        self.github_progress_bar.setFixedWidth(145)
+        self.github_progress_bar.setMaximumHeight(18)
+        self.github_progress_bar.setStyleSheet(
+            f"QProgressBar {{ border: 1px solid {NP['border']}; border-radius: 5px;"
+            f" color: {NP['text']}; background: {NP['base']}; text-align: center; }}"
+            f"QProgressBar::chunk {{ background-color: {NP['accent']}; border-radius: 4px; }}"
+        )
+        self.statusBar().addPermanentWidget(self.github_progress_label)
+        self.statusBar().addPermanentWidget(self.github_progress_bar)
+        self._github_progress_end()
+
+    def _github_progress_begin(self, message: str) -> None:
+        self.github_progress_label.setText(message)
+        self.github_progress_label.setToolTip(message)
+        self.github_progress_bar.setRange(0, 0)
+        self.github_progress_label.show()
+        self.github_progress_bar.show()
+        self.statusBar().showMessage("GitHub: " + message)
+
+    def _github_progress_update(self, completed: int, total: int, message: str) -> None:
+        if total > 0:
+            self.github_progress_bar.setRange(0, total)
+            self.github_progress_bar.setValue(min(max(0, completed), total))
+            label = f"Файлов: {completed}/{total} · {message}"
+        else:
+            self.github_progress_bar.setRange(0, 0)
+            label = message
+        self.github_progress_label.setText(label)
+        self.github_progress_label.setToolTip(label)
+        self.statusBar().showMessage("GitHub: " + label)
+
+    def _github_progress_end(self) -> None:
+        self.github_progress_bar.hide()
+        self.github_progress_label.hide()
+
     def _set_choice_update_indicator(self, state: str, detail: str = "") -> None:
         statuses = {
             "checking": ("● Проверка…", NP["muted"]),
@@ -2311,6 +2382,7 @@ class FriendlyLauncher(QMainWindow):
         self.cards_home = ManualCardsHome(self.main_pages)
         self.cards_home.addRequested.connect(self._choose_home_card)
         self.cards_home.launchRequested.connect(self._launch_home_card)
+        self.cards_home.stopRequested.connect(self._stop_home_card)
         self.cards_home.removeRequested.connect(self._remove_home_card)
         self.cards_home.selectionChanged.connect(self._on_home_card_selected)
         self.main_pages.addTab(self.cards_home, "Главная")
@@ -2466,6 +2538,16 @@ class FriendlyLauncher(QMainWindow):
         self._set_current_script(script)
         self.run_script()
         self._refresh_home_cards()
+
+    def _stop_home_card(self, script: str) -> None:
+        if not any(str(path).casefold() == str(script).casefold()
+                   for path in self.settings.home_cards or []):
+            return
+        ids = self._run_ids_for_script(script)
+        if not ids:
+            self._refresh_home_cards()
+            return
+        self._stop_run_ids(ids)
 
     def _build_left_panel(self) -> QWidget:
         left_panel = QWidget(self)
@@ -3412,7 +3494,7 @@ class FriendlyLauncher(QMainWindow):
         self.action_choice_update.setEnabled(False)
         self.choice_update_button.setEnabled(False)
         self._set_choice_update_indicator("updating")
-        self.statusBar().showMessage("GitHub: проверяю обновление Choice…")
+        self._github_progress_begin("Получаю Choice.pyw…")
         threading.Thread(target=self._self_update_worker, args=(token,), daemon=True).start()
 
     def _self_update_worker(self, token: str) -> None:
@@ -3422,14 +3504,18 @@ class FriendlyLauncher(QMainWindow):
             if not target.is_file():
                 raise FileNotFoundError("Choice.pyw не найден рядом с лаунчером")
             config = CHOICE_UPDATE_SOURCE
+            self._self_update_signal.progress.emit(0, 0, "Подключение к GitHub: Choice.pyw")
             remote = github_api_script(config, token)
+            self._self_update_signal.progress.emit(1, 1, "Загружен Choice.pyw")
             current = target.read_bytes()
             if current == remote["content"]:
                 self._self_update_signal.finished.emit({"unchanged": True}, None)
                 return
             ast.parse(remote["content"].decode("utf-8-sig"), filename="Choice.pyw")
             helper_cfg = dict(config, path="choice_self_update.py")
+            self._self_update_signal.progress.emit(1, 2, "Получаю помощник обновления…")
             helper = github_api_script(helper_cfg, token)["content"]
+            self._self_update_signal.progress.emit(2, 2, "Загружен choice_self_update.py")
             ast.parse(helper.decode("utf-8-sig"), filename="choice_self_update.py")
             staging = root / "Data" / "choice_update"
             staging.mkdir(parents=True, exist_ok=True)
@@ -3444,6 +3530,7 @@ class FriendlyLauncher(QMainWindow):
             self._self_update_signal.finished.emit(None, str(exc))
 
     def _self_update_finished(self, result, problem) -> None:
+        self._github_progress_end()
         self._self_update_busy = False
         self.action_choice_update.setEnabled(True)
         self.choice_update_button.setEnabled(True)
@@ -3512,7 +3599,7 @@ class FriendlyLauncher(QMainWindow):
         return True
 
     def _github_start(self, operation: str) -> None:
-        if self._github_busy:
+        if self._github_busy or self._self_update_busy:
             QMessageBox.information(self, "GitHub", "Предыдущее действие ещё выполняется.")
             return
         script = self._current_script_path()
@@ -3567,6 +3654,7 @@ class FriendlyLauncher(QMainWindow):
                 QMessageBox.warning(self, "GitHub", "Останови запущенный скрипт перед обновлением файла.")
                 return
         self._github_busy = True
+        self._github_progress_begin("Соединяюсь с GitHub…")
         self.action_github_pull.setEnabled(False)
         self.action_github_push.setEnabled(False)
         self.statusBar().showMessage("GitHub: соединение…")
@@ -3577,11 +3665,15 @@ class FriendlyLauncher(QMainWindow):
     def _github_worker(self, operation, script, config, token):
         try:
             local_path = Path(script)
+            self._github_signal.progress.emit(0, 0, "Получаю " + config["path"] + "…")
             remote = github_api_script(config, token)
+            self._github_signal.progress.emit(1, 1, "Загружен " + Path(config["path"]).name)
             if operation == "pull":
                 payload = remote["content"]
                 ast.parse(payload.decode("utf-8-sig"), filename=script)
-                bundle = choice_fetch_github_bundle(config, token, script, payload)
+                bundle = choice_fetch_github_bundle(
+                    config, token, script, payload,
+                    progress=lambda done, total, label: self._github_signal.progress.emit(done, total, label))
                 if bundle:
                     unchanged = all(
                         (local_path.parent / relative).is_file()
@@ -3601,13 +3693,16 @@ class FriendlyLauncher(QMainWindow):
                 self._github_signal.finished.emit({"operation": "push", "unchanged": True,
                                                   "script": script}, None)
                 return
+            self._github_signal.progress.emit(0, 0, "Отправляю " + Path(script).name + "…")
             result = github_api_script(config, token, updated=content, old_sha=remote["sha"])
+            self._github_signal.progress.emit(1, 1, "Файл отправлен на GitHub")
             self._github_signal.finished.emit({"operation": "push", "script": script,
                                               "commit": result["commit"]}, None)
         except Exception as exc:
             self._github_signal.finished.emit(None, str(exc))
 
     def _github_finished(self, result, problem) -> None:
+        self._github_progress_end()
         self._github_busy = False
         self.action_github_pull.setEnabled(True)
         self.action_github_push.setEnabled(True)
@@ -3964,10 +4059,12 @@ class FriendlyLauncher(QMainWindow):
         if not ids:
             QMessageBox.information(
                 self, "Остановить",
-                "Выбери один или несколько запущенных процессов в списке 'Запущенные процессы'.",
+                "Выбери запущенную карточку или процесс в списке 'Запущенные процессы'.",
             )
             return
+        self._stop_run_ids(ids)
 
+    def _stop_run_ids(self, ids: list[int]) -> None:
         self._append_output("\n> Stop requested: " + ", ".join(f"#{i}" for i in ids))
         pids = {}
         families = {}
