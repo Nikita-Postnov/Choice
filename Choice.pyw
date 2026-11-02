@@ -1620,6 +1620,7 @@ def python_card_icon() -> QIcon:
 
 class SelectableChoiceCard(QFrame):
     selected = Signal(str)
+    contextRequested = Signal(str, object)
 
     def __init__(self, path, parent=None):
         super().__init__(parent)
@@ -1639,9 +1640,23 @@ class SelectableChoiceCard(QFrame):
             return
         super().keyPressEvent(event)
 
+    def contextMenuEvent(self, event):
+        self.contextRequested.emit(self.path, event.globalPos())
+        event.accept()
+
+    def eventFilter(self, watched, event):
+        # Кнопки являются дочерними виджетами карточки. Их контекстное
+        # событие перенаправляем на ту же карточку, не вызывая clicked().
+        if event.type() == QEvent.Type.ContextMenu:
+            self.contextRequested.emit(self.path, event.globalPos())
+            event.accept()
+            return True
+        return super().eventFilter(watched, event)
+
 
 class ManualCardsHome(QWidget):
     addRequested = Signal()
+    contextRequested = Signal(str, object)
     launchRequested = Signal(str)
     stopRequested = Signal(str)
     removeRequested = Signal(str)
@@ -1814,6 +1829,7 @@ class ManualCardsHome(QWidget):
         tile = SelectableChoiceCard(path, self.content)
         tile.setObjectName("ChoiceManualCard")
         tile.selected.connect(self.select_card)
+        tile.contextRequested.connect(self.contextRequested)
         self._style_card(tile, path)
         tile.setMinimumWidth(190)
         tile.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -1884,11 +1900,13 @@ class ManualCardsHome(QWidget):
         action.clicked.connect(
             lambda checked=False, p=path, running=active:
                 self._stop_card(p) if running else self._launch_card(p))
+        action.installEventFilter(tile)
         actions.addWidget(action, 1)
         remove = QPushButton("×", tile)
         remove.setFixedWidth(35)
         remove.setToolTip("Убрать только карточку (файл не удаляется)")
         remove.clicked.connect(lambda checked=False, p=path: self.removeRequested.emit(p))
+        remove.installEventFilter(tile)
         actions.addWidget(remove)
         column.addLayout(actions)
         return tile
@@ -2984,6 +3002,7 @@ class FriendlyLauncher(QMainWindow):
         self.cards_home.stopRequested.connect(self._stop_home_card)
         self.cards_home.removeRequested.connect(self._remove_home_card)
         self.cards_home.selectionChanged.connect(self._on_home_card_selected)
+        self.cards_home.contextRequested.connect(self._home_card_context_menu)
         self.main_pages.addTab(self.cards_home, "Главная")
 
         programs_page = QWidget(self.main_pages)
@@ -3203,6 +3222,146 @@ class FriendlyLauncher(QMainWindow):
             self._refresh_home_cards()
             return
         self._stop_run_ids(ids)
+
+    def _restart_home_card(self, script: str) -> None:
+        """Перезапускает именно эту карточку, не выделенный в другом списке процесс."""
+        if not any(str(p).casefold() == str(script).casefold()
+                   for p in self.settings.home_cards or []):
+            return
+        ids = self._run_ids_for_script(script)
+        if not ids:
+            self._launch_home_card(script)
+            return
+        # Один повторный запуск после закрытия всех экземпляров этого скрипта.
+        self._pending_restarts[ids[-1]] = script
+        self._stop_run_ids(ids)
+
+    def _home_card_context_menu(self, script: str, global_pos) -> None:
+        """ПКМ по карточке: те же штатные действия, что доступны в Choice."""
+        if not any(str(p).casefold() == str(script).casefold()
+                   for p in self.cards_home._paths):
+            return
+        # Выбор привязывается к реальной карточке, а не к последнему скрипту
+        # из списка процессов. Отмена меню не запускает никаких команд.
+        self.cards_home.select_card(script)
+        exists = Path(script).is_file()
+        running = bool(self._run_ids_for_script(script))
+        menu = QMenu(self)
+        menu.setObjectName("ChoiceHomeCardContextMenu")
+        status = menu.addAction("● Работает" if running else
+                                "● Доступно" if exists else "● Файл не найден")
+        status.setEnabled(False)
+        menu.addSeparator()
+
+        start = menu.addAction("▶ Запустить")
+        start.setEnabled(exists and not running)
+        stop = menu.addAction("■ Остановить")
+        stop.setEnabled(running)
+        restart = menu.addAction("⟳ Перезапустить")
+        restart.setEnabled(exists)
+        menu.addSeparator()
+
+        file_menu = menu.addMenu("Файл и редактор")
+        open_file = file_menu.addAction("Открыть файл")
+        edit_external = file_menu.addAction("Открыть во внешнем редакторе")
+        edit_internal = file_menu.addAction("Открыть в мини-редакторе")
+        open_folder = file_menu.addAction("Открыть папку скрипта")
+        copy_path = file_menu.addAction("Копировать путь")
+        copy_command = file_menu.addAction("Копировать команду запуска")
+        for action in (open_file, edit_external, edit_internal, open_folder):
+            action.setEnabled(exists)
+
+        github_menu = menu.addMenu("GitHub")
+        github_check = github_menu.addAction("Проверить наличие обновлений")
+        github_pull = github_menu.addAction("↓ Обновить скрипт с GitHub")
+        github_push = github_menu.addAction("↑ Отправить скрипт на GitHub")
+        github_settings = github_menu.addAction("Настроить GitHub")
+        github_pull.setEnabled(exists and not running and not self._github_busy)
+        github_push.setEnabled(exists and not self._github_busy)
+        github_settings.setEnabled(exists)
+
+        manage_menu = menu.addMenu("Управление скриптом")
+        fav = manage_menu.addAction("Избранное")
+        fav.setCheckable(True)
+        fav.setChecked(script in (self.settings.favorites or []))
+        autostart = manage_menu.addAction("Автозапуск")
+        autostart.setCheckable(True)
+        autostart.setChecked(script in (self.settings.autostart_scripts or []))
+        watchdog = manage_menu.addAction("Автоперезапуск (Watchdog)")
+        watchdog.setCheckable(True)
+        watchdog.setChecked(self._is_watchdog_enabled(script))
+        manage_menu.addSeparator()
+        tags = manage_menu.addAction("Управление тегами…")
+        hotkey = manage_menu.addAction("Назначить горячую клавишу…")
+
+        appearance_menu = menu.addMenu("Оформление и ярлыки")
+        pick_icon = appearance_menu.addAction("Выбрать иконку…")
+        reset_icon = appearance_menu.addAction("Сбросить иконку")
+        appearance_menu.addSeparator()
+        make_shortcut = appearance_menu.addAction("Создать/обновить ярлык")
+        open_shortcut = appearance_menu.addAction("Открыть ярлык")
+        open_shortcut.setEnabled(Path((self.settings.per_script_shortcut or {}).get(script, "") or "").is_file())
+        for action in (pick_icon, make_shortcut):
+            action.setEnabled(exists)
+
+        menu.addSeparator()
+        remove_card = menu.addAction("× Убрать карточку из «Мои приложения»")
+
+        selected = menu.exec(global_pos)
+        if selected is None:
+            return
+
+        # Все команды используют существующие обработчики без новой логики
+        # запуска/остановки, обновлений GitHub или изменения конфигурации.
+        if selected == start:
+            self._launch_home_card(script)
+        elif selected == stop:
+            self._stop_home_card(script)
+        elif selected == restart:
+            self._restart_home_card(script)
+        elif selected == open_file:
+            self._open_current_script()
+        elif selected == edit_external:
+            self._open_current_script_in_editor()
+        elif selected == edit_internal:
+            self._editor_load_file(script)
+        elif selected == open_folder:
+            if exists:
+                safe_open(Path(script).parent)
+        elif selected == copy_path:
+            QApplication.clipboard().setText(script)
+            self.statusBar().showMessage("Путь скопирован", 2000)
+        elif selected == copy_command:
+            self._copy_preview()
+        elif selected == github_check:
+            self._check_card_github_statuses(force=True)
+        elif selected == github_pull:
+            self._github_start("pull")
+        elif selected == github_push:
+            self._github_start("push")
+        elif selected == github_settings:
+            self._github_configure_current()
+        elif selected == fav:
+            self._toggle_favorite()
+        elif selected == autostart:
+            self._toggle_autostart_for_script(script)
+            self._apply_filters()
+        elif selected == watchdog:
+            self._toggle_watchdog_for_script(script)
+        elif selected == tags:
+            self._manage_tags_for_script(script)
+        elif selected == hotkey:
+            self._set_hotkey_for_script(script)
+        elif selected == pick_icon:
+            self._pick_icon_for_current_script()
+        elif selected == reset_icon:
+            self._clear_icon_for_current_script()
+        elif selected == make_shortcut:
+            self._create_or_update_shortcut_for_current()
+        elif selected == open_shortcut:
+            self._open_shortcut_for_current()
+        elif selected == remove_card:
+            self._remove_home_card(script)
 
     def _build_left_panel(self) -> QWidget:
         left_panel = QWidget(self)
