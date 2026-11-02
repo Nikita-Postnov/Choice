@@ -115,7 +115,7 @@ class ChoiceUnicodeOutputTests(unittest.TestCase):
         rid = 33
         self.window.proc_info[rid] = {"script": "Screenshot.py", "output_encoding": "utf-8"}
         self.window._show_process_output(rid, "stderr",
-            "2026-11-02 14:50:16,808 INFO main: error count: 0\\n")
+            "2026-11-02 14:50:16,808 INFO main: error count: 0\n")
         self.window._flush_process_output(rid)
         self.assertIn("error count: 0", self.window.output_text.toPlainText())
         self.assertNotIn("error count: 0", self.window.error_text.toPlainText())
