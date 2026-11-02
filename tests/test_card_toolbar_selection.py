@@ -45,8 +45,9 @@ class SelectedHomeCardsTests(unittest.TestCase):
         self.window._startup_deferred()
         self.window.show()
         QApplication.processEvents()
-        self.window._pin_home_card(str(self.nicholas))
-        self.window._pin_home_card(str(self.screenshot))
+        self.window.settings.home_cards = [str(self.nicholas), str(self.screenshot)]
+        self.window.settings.home_cards_seeded = True
+        self.window._refresh_home_cards()
         self.home = self.window.cards_home
         QApplication.processEvents()
 
