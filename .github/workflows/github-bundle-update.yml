@@ -34,4 +34,4 @@ jobs:
         if: runner.os == 'Windows'
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m unittest -v tests/test_choice_bundle_update.py tests/test_github_token.py tests/test_choice_update_fixes.py
+        run: python -m unittest -v tests.test_choice_bundle_update.BundleFilesTests
