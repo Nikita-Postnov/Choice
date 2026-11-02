@@ -209,6 +209,66 @@ class BundleFilesTests(unittest.TestCase):
                 choice.choice_fetch_github_bundle_incremental(CONFIG, "", str(self.main))
         self.assertEqual(self.main.read_text(), "print('old')\n")
 
+    def test_github_directory_retries_transient_connection_failure(self):
+        import io
+
+        entries = [{"type": "file", "path": "Other_dev/noteapp/__init__.py",
+                    "sha": "a" * 40, "size": 10}]
+        good = json.dumps(entries).encode("utf-8")
+        with patch.object(choice.urllib.request, "urlopen",
+                          side_effect=[choice.urllib.error.URLError("connection reset"),
+                                       io.BytesIO(good)]) as request, \
+             patch.object(choice.time, "sleep") as pause:
+            response = choice.choice_github_directory(CONFIG, "", "Other_dev/noteapp")
+        self.assertEqual(response, entries)
+        self.assertEqual(request.call_count, 2)
+        pause.assert_called_once()
+
+    def test_github_directory_failure_contains_original_network_reason(self):
+        exc = choice.urllib.error.URLError("DNS lookup timed out")
+        with patch.object(choice.urllib.request, "urlopen", side_effect=exc) as request, \
+             patch.object(choice.time, "sleep") as pause:
+            with self.assertRaisesRegex(ConnectionError, "DNS lookup timed out") as caught:
+                choice.choice_github_directory(CONFIG, "", "Other_dev/noteapp")
+        self.assertIn("каталог Other_dev/noteapp", str(caught.exception))
+        self.assertIn("после 3 попыток", str(caught.exception))
+        self.assertEqual(request.call_count, 3)
+        self.assertEqual(pause.call_count, 2)
+
+    def test_github_http_not_found_does_not_retry(self):
+        exc = choice.urllib.error.HTTPError("https://api.github.com", 404, "missing", {}, None)
+        with patch.object(choice.urllib.request, "urlopen", side_effect=exc) as request, \
+             patch.object(choice.time, "sleep") as pause:
+            with self.assertRaisesRegex(RuntimeError, "HTTP 404"):
+                choice.choice_github_directory(CONFIG, "", "Other_dev/noteapp")
+        request.assert_called_once()
+        pause.assert_not_called()
+
+    def test_github_502_retries_then_downloads_valid_blob(self):
+        import io
+
+        payload = b"print('hello')\n"
+        sha = choice.choice_git_blob_sha(payload)
+        result = json.dumps({"encoding": "base64",
+                             "content": choice.base64.b64encode(payload).decode("ascii")}).encode("utf-8")
+        exc = choice.urllib.error.HTTPError("https://api.github.com", 502, "bad gateway", {}, None)
+        with patch.object(choice.urllib.request, "urlopen",
+                          side_effect=[exc, io.BytesIO(result)]) as request, \
+             patch.object(choice.time, "sleep"):
+            self.assertEqual(choice.choice_github_blob(CONFIG, "", sha), payload)
+        self.assertEqual(request.call_count, 2)
+
+    def test_github_oversize_json_response_not_retried(self):
+        import io
+
+        with patch.object(choice.urllib.request, "urlopen",
+                          return_value=io.BytesIO(b"x" * 15)) as request, \
+             patch.object(choice.time, "sleep") as pause:
+            with self.assertRaisesRegex(ValueError, "слишком большой ответ"):
+                choice.choice_github_request_json("https://api.github.com", {}, 10, "тест")
+        request.assert_called_once()
+        pause.assert_not_called()
+
     def test_refuses_bad_remote_path(self):
         for path in ("noteapp/../Data/notes.db","noteapp/.choice_backups/p.py","noteapp/Data/config.py",
                      "noteapp/app/__pycache__/x.py","noteapp/a.py/../../x.py","noteapp/readme.exe"):
