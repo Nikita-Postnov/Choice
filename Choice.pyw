@@ -3524,6 +3524,12 @@ class FriendlyLauncher(QMainWindow):
             QMessageBox.warning(self, "GitHub", "Во встроенном редакторе есть несохранённые изменения. Сначала нажми «Сохранить».")
             return
         config = (self.settings.github_scripts or {}).get(script)
+        if not config and Path(script).name.lower() == "notes_app.py":
+            config = {"owner": "Nikita-Postnov", "repo": "CODE",
+                      "branch": "main", "path": "Other_dev/notes_app.py"}
+            self.settings.github_scripts = self.settings.github_scripts or {}
+            self.settings.github_scripts[script] = config
+            self._save_settings()
         if not config:
             if not self._github_configure_current():
                 return
@@ -3575,10 +3581,17 @@ class FriendlyLauncher(QMainWindow):
             if operation == "pull":
                 payload = remote["content"]
                 ast.parse(payload.decode("utf-8-sig"), filename=script)
-                local_hash = hashlib.sha256(local_path.read_bytes()).digest()
-                new_hash = hashlib.sha256(payload).digest()
-                self._github_signal.finished.emit({"operation": "pull", "script": script,
-                    "remote": config, "data": payload, "unchanged": local_hash == new_hash}, None)
+                bundle = choice_fetch_github_bundle(config, token, script, payload)
+                if bundle:
+                    unchanged = all(
+                        (local_path.parent / relative).is_file()
+                        and (local_path.parent / relative).read_bytes() == content
+                        for relative, content in bundle.items())
+                else:
+                    unchanged = hashlib.sha256(local_path.read_bytes()).digest() == hashlib.sha256(payload).digest()
+                self._github_signal.finished.emit({
+                    "operation": "pull", "script": script, "remote": config,
+                    "data": payload, "bundle": bundle, "unchanged": unchanged}, None)
                 return
             content = local_path.read_bytes()
             if len(content) > 8_000_000:
@@ -3614,8 +3627,22 @@ class FriendlyLauncher(QMainWindow):
             self.statusBar().showMessage("GitHub: файл уже актуален", 5000)
             return
         if result["operation"] == "pull":
-            question = ("Заменить локальный файл версией из GitHub?\n\n" + script
-                        + "\n\nПеред заменой Choice создаст резервную копию.")
+            bundle = result.get("bundle")
+            if bundle:
+                changed_count = sum(
+                    not (Path(script).parent / relative).is_file()
+                    or (Path(script).parent / relative).read_bytes() != content
+                    for relative, content in bundle.items())
+                question = ("Обновить приложение целиком из GitHub?\n\n"
+                            + Path(script).name + " и пакет noteapp\n"
+                            + "Всего файлов: " + str(len(bundle)) + "\n"
+                            + "Будут заменены или добавлены: " + str(changed_count)
+                            + "\n\nПриложение должно быть остановлено.\n"
+                            + "Choice проверит файлы, сделает резервную копию и при ошибке выполнит откат.\n"
+                            + "Личные заметки и настройки не удаляются.")
+            else:
+                question = ("Заменить локальный файл версией из GitHub?\n\n" + script
+                            + "\n\nПеред заменой Choice создаст резервную копию.")
             if QMessageBox.question(self, "Обновление с GitHub", question,
                                     QMessageBox.Yes | QMessageBox.No,
                                     QMessageBox.No) != QMessageBox.Yes:
@@ -3626,6 +3653,21 @@ class FriendlyLauncher(QMainWindow):
                 return
             import tempfile
             try:
+                if bundle:
+                    backup, changed = choice_install_github_bundle(script, bundle)
+                    self._append_output(
+                        "> GitHub: пакет " + path.name + " обновлён; файлов: "
+                        + str(changed) + "; копия: " + str(backup))
+                    if self._editor_file_path == script:
+                        self._editor_load_file(script)
+                    self._update_script_preview()
+                    QMessageBox.information(
+                        self, "GitHub", "Приложение обновлено целиком.\n"
+                        + "Обновлено файлов: " + str(changed)
+                        + "\nРезервная копия: " + str(backup)
+                        + "\n\nМожно запускать приложение.")
+                    self.statusBar().showMessage("GitHub: пакет обновлён", 5000)
+                    return
                 backup_dir = path.parent / ".choice_backups"
                 backup_dir.mkdir(parents=True, exist_ok=True)
                 import datetime
