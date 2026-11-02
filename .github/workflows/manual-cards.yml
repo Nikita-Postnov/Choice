@@ -11,6 +11,7 @@ on:
       - tests/test_np_theme.py
       - tests/test_choice_pid_env.py
       - tests/test_choice_management.py
+      - tests/test_choice_card_github_status.py
       - choice.ico
       - .github/workflows/manual-cards.yml
   pull_request:
@@ -22,6 +23,7 @@ on:
       - tests/test_np_theme.py
       - tests/test_choice_pid_env.py
       - tests/test_choice_management.py
+      - tests/test_choice_card_github_status.py
       - choice.ico
       - .github/workflows/manual-cards.yml
 
@@ -77,5 +79,10 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python -m unittest -v tests/test_choice_management.py
+      - name: Test GitHub version status on app cards
+        if: runner.os == 'Windows'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest -v tests/test_choice_card_github_status.py
       - name: Existing portable tests
         run: python -m unittest discover -s tests -p 'test_portable_paths.py' -v

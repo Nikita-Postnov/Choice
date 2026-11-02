@@ -138,6 +138,7 @@ CHOICE_UPDATE_SOURCE = {
     "path": "Choice.pyw",
 }
 CHOICE_UPDATE_CHECK_INTERVAL_MS = 2 * 60 * 1000
+CHOICE_CARD_CHECK_INTERVAL_MS = 5 * 60 * 1000
 CHOICE_UPDATE_FOCUS_MIN_SECONDS = 30
 
 
@@ -992,6 +993,75 @@ def choice_known_github_source(script: str) -> dict | None:
     return {"owner": "Nikita-Postnov", "repo": repo, "branch": "main", "path": remote}
 
 
+def choice_card_github_check(script: str, config: dict, token: str) -> dict:
+    """Проверяем SHA локальных файлов, не скачивая пакет и не устанавливая обновления."""
+    config = github_validate_config(config)
+    local = Path(script)
+    if not local.is_file():
+        return {"state": "missing", "detail": "Локальный файл отсутствует: " + str(local)}
+    source = "{owner}/{repo} · {branch} · {path}".format(**config)
+    root = choice_bundle_root(config, script)
+    if root is None:
+        remote = github_api_script(config, token)
+        same = choice_git_blob_sha(local.read_bytes()) == remote["sha"]
+        return {"state": "current" if same else "available",
+                "detail": source + ("\nЛокальный файл совпадает с GitHub."
+                                    if same else "\nЛокальный файл отличается от GitHub.")}
+
+    primary_path = config["path"]
+    primary_dir = primary_path.rsplit("/", 1)[0] if "/" in primary_path else ""
+    primary_items = choice_github_directory(config, token, primary_dir)
+    primary = next((item for item in primary_items if item.get("type") == "file"
+                    and item.get("path") == primary_path), None)
+    if primary is None:
+        raise FileNotFoundError("Основной файл пакета не найден на GitHub")
+    pending = [root]
+    found = {local.name: (primary.get("sha"), primary.get("size"))}
+    while pending:
+        folder = pending.pop()
+        if folder != root and not folder.startswith(root + "/"):
+            raise ValueError("Некорректный каталог пакета")
+        if folder.count("/") - root.count("/") > 5:
+            raise ValueError("Слишком глубокая структура пакета")
+        for entry in choice_github_directory(config, token, folder):
+            remote_path = entry.get("path")
+            if not isinstance(remote_path, str) or not remote_path.startswith(root + "/"):
+                raise ValueError("Некорректный путь файла на GitHub")
+            relative = "noteapp/" + remote_path[len(root) + 1:]
+            if entry.get("type") == "dir":
+                choice_bundle_relative_path(relative + "/__init__.py")
+                pending.append(remote_path)
+            elif entry.get("type") == "file":
+                key = choice_bundle_relative_path(relative).as_posix()
+                if key in found:
+                    raise ValueError("Дубликат файла пакета")
+                found[key] = (entry.get("sha"), entry.get("size"))
+            else:
+                raise ValueError("Неподдерживаемый тип файла пакета")
+            if len(found) + len(pending) > CHOICE_BUNDLE_MAX_FILES:
+                raise ValueError("Превышено количество файлов пакета")
+    for required in ("noteapp/__init__.py", "noteapp/app/__init__.py"):
+        if required not in found:
+            raise ValueError("Неполный пакет Notes: " + required)
+    import re
+    total = 0
+    changed = 0
+    for key, (sha, size) in found.items():
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise ValueError("Некорректный SHA файла пакета")
+        if not isinstance(size, int) or not 0 <= size <= CHOICE_BUNDLE_MAX_FILE:
+            raise ValueError("Некорректный размер файла пакета")
+        total += size
+        if total > CHOICE_BUNDLE_MAX_TOTAL:
+            raise ValueError("Превышен размер пакета")
+        relative = Path(local.name) if key == local.name else choice_bundle_relative_path(key)
+        target = local.parent / relative
+        if not target.is_file() or target.stat().st_size != size or choice_git_blob_sha(target.read_bytes()) != sha:
+            changed += 1
+    return {"state": "current" if changed == 0 else "available",
+            "detail": source + f"\nСверено файлов: {len(found)}; отличается: {changed}."}
+
+
 def choice_bundle_root(config: dict, script: str) -> str | None:
     key = (config["owner"].lower(), config["repo"].lower(), config["path"].lower())
     if Path(script).name.lower() != "notes_app.py":
@@ -1559,6 +1629,7 @@ class ManualCardsHome(QWidget):
         self._python_icon = python_card_icon()
         self._selected_path = ""
         self._tiles = {}
+        self._github_statuses = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
@@ -1577,6 +1648,10 @@ class ManualCardsHome(QWidget):
         )
         self.add_button.clicked.connect(self.addRequested.emit)
         heading.addWidget(self.add_button)
+        self.refresh_github_button = QPushButton("↻ Проверить GitHub")
+        self.refresh_github_button.setObjectName("ChoiceCardGitHubRefresh")
+        self.refresh_github_button.setToolTip("Проверить актуальность всех карточек по GitHub")
+        heading.addWidget(self.refresh_github_button)
         layout.addLayout(heading)
 
         self.github_result_label = QLabel(self)
@@ -1648,6 +1723,33 @@ class ManualCardsHome(QWidget):
                 self.selectionChanged.emit("")
             self._render()
 
+    def set_github_statuses(self, statuses):
+        statuses = dict(statuses or {})
+        if statuses == self._github_statuses:
+            return
+        self._github_statuses = statuses
+        for path, tile in self._tiles.items():
+            label = tile.findChild(QLabel, "ChoiceCardGitHubStatus")
+            if label is not None:
+                self._apply_github_status(label, path)
+
+    def _apply_github_status(self, label, path):
+        data = self._github_statuses.get(path, {})
+        state = data.get("state", "unknown")
+        titles = {
+            "checking": ("◌ GitHub: проверка…", NP["muted"]),
+            "current": ("✓ GitHub: актуальная версия", NP["green"]),
+            "available": ("● GitHub: есть обновление", NP["amber"]),
+            "error": ("! GitHub: ошибка проверки", NP["red"]),
+            "unconfigured": ("GitHub: не настроен", NP["muted"]),
+            "missing": ("GitHub: файл не найден", NP["red"]),
+            "unknown": ("GitHub: не проверено", NP["muted"]),
+        }
+        title, color = titles.get(state, titles["unknown"])
+        label.setText(title)
+        label.setStyleSheet(f"color: {color}; border: none; font-size: 11px;")
+        label.setToolTip(data.get("detail", "Проверка соответствия локальных файлов GitHub."))
+        
     def resizeEvent(self, event):
         super().resizeEvent(event)
         columns = max(1, min(4, max(1, self.width() - 40) // 260))
@@ -1739,6 +1841,13 @@ class ManualCardsHome(QWidget):
         )
         status.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         column.addWidget(status)
+
+        github_status = QLabel(tile)
+        github_status.setObjectName("ChoiceCardGitHubStatus")
+        github_status.setWordWrap(True)
+        github_status.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        column.addWidget(github_status)
+        self._apply_github_status(github_status, path)
 
         actions = QHBoxLayout()
         action = QPushButton("■ Остановить" if active else "▶ Запустить", tile)
@@ -1839,6 +1948,15 @@ class FriendlyLauncher(QMainWindow):
         self._bulk_signal.finished.connect(self._bulk_update_finished)
         self._bulk_signal.progress.connect(self._github_progress_update)
         self._bulk_busy = False
+        self._card_github_statuses = {}
+        self._card_github_busy = False
+        self._card_github_pending = False
+        self._card_github_signal = ChoiceGitHubSignal(self)
+        self._card_github_signal.finished.connect(self._card_github_check_finished)
+        self._card_github_timer = QTimer(self)
+        self._card_github_timer.setInterval(CHOICE_CARD_CHECK_INTERVAL_MS)
+        self._card_github_timer.timeout.connect(self._check_card_github_statuses)
+        self._card_github_timer.start()
         self._choice_check_busy = False
         self._choice_check_had_result = False
         self._choice_check_last_started = 0.0
@@ -1878,6 +1996,7 @@ class FriendlyLauncher(QMainWindow):
         self._init_tray()
         QTimer.singleShot(0, self._startup_deferred)
         QTimer.singleShot(1000, self._choice_update_check)
+        QTimer.singleShot(1500, self._check_card_github_statuses)
 
     # ------------------------------------------------------------
     # Drag & drop .py
@@ -2830,6 +2949,8 @@ class FriendlyLauncher(QMainWindow):
 
         self.cards_home = ManualCardsHome(self.main_pages)
         self.cards_home.addRequested.connect(self._choose_home_card)
+        self.cards_home.refresh_github_button.clicked.connect(
+            lambda: self._check_card_github_statuses(force=True))
         self.cards_home.launchRequested.connect(self._launch_home_card)
         self.cards_home.stopRequested.connect(self._stop_home_card)
         self.cards_home.removeRequested.connect(self._remove_home_card)
@@ -2914,6 +3035,60 @@ class FriendlyLauncher(QMainWindow):
         }
         self.cards_home.set_cards(chosen, running, self.settings.per_script_icon or {},
                                   self.settings.process_health or {})
+        self.cards_home.set_github_statuses(self._card_github_statuses)
+
+    def _check_card_github_statuses(self, force=False) -> None:
+        if self._card_github_busy:
+            if force:
+                self._card_github_pending = True
+            return
+        targets = []
+        next_statuses = {}
+        configs = self.settings.github_scripts or {}
+        for path in self.cards_home._paths:
+            if not Path(path).is_file():
+                next_statuses[path] = {"state": "missing", "detail": "Файл не найден: " + path}
+                continue
+            config = configs.get(path) or choice_known_github_source(path)
+            if not config:
+                next_statuses[path] = {"state": "unconfigured",
+                                       "detail": "Настрой GitHub в разделе «Программы и процессы»."}
+                continue
+            try:
+                targets.append((path, github_validate_config(config)))
+                next_statuses[path] = {"state": "checking", "detail": "Проверяю источник GitHub…"}
+            except ValueError as exc:
+                next_statuses[path] = {"state": "error", "detail": str(exc)}
+        self._card_github_statuses = next_statuses
+        self.cards_home.set_github_statuses(next_statuses)
+        if not targets:
+            return
+        self._card_github_busy = True
+        threading.Thread(target=self._card_github_worker,
+                         args=(targets, self._github_token or choice_token_read()), daemon=True).start()
+
+    def _card_github_worker(self, targets, token) -> None:
+        results = {}
+        for path, config in targets:
+            try:
+                results[path] = choice_card_github_check(path, config, token)
+            except Exception as exc:
+                results[path] = {"state": "error", "detail": "Не удалось проверить: " + str(exc)}
+        self._card_github_signal.finished.emit(results, None)
+
+    def _card_github_check_finished(self, result, problem) -> None:
+        self._card_github_busy = False
+        valid_paths = set(self.cards_home._paths)
+        if problem:
+            result = {path: {"state": "error", "detail": str(problem)}
+                      for path in self._card_github_statuses}
+        for path, data in (result or {}).items():
+            if path in valid_paths:
+                self._card_github_statuses[path] = data
+        self.cards_home.set_github_statuses(self._card_github_statuses)
+        if self._card_github_pending:
+            self._card_github_pending = False
+            QTimer.singleShot(0, lambda: self._check_card_github_statuses(force=True))
 
     def _on_home_card_selected(self, script):
         if script:
@@ -2960,6 +3135,7 @@ class FriendlyLauncher(QMainWindow):
         self.settings.home_cards = cards
         self._refresh_home_cards()
         self._save_settings()
+        self._check_card_github_statuses(force=True)
         self.main_pages.setCurrentWidget(self.cards_home)
         self.statusBar().showMessage(f"Карточка добавлена: {path.stem}", 3000)
 
@@ -4157,6 +4333,7 @@ class FriendlyLauncher(QMainWindow):
         self._github_show_result(
             "Обновлено: " + str(len(succeeded)) + "; ошибок: " + str(len(failed)),
             "error" if failed else "success")
+        self._check_card_github_statuses(force=True)
         message = ("Обновлено: " + ", ".join(succeeded) if succeeded else "Ничего не обновлено")
         if failed:
             message += "\n\nОшибки:\n" + "\n".join(failed)
@@ -4179,6 +4356,7 @@ class FriendlyLauncher(QMainWindow):
         self.settings.github_scripts = self.settings.github_scripts or {}
         self.settings.github_scripts[script] = values
         self._save_settings()
+        self._check_card_github_statuses(force=True)
         self._append_output("> GitHub: настройки сохранены для " + Path(script).name)
         return True
 
@@ -4333,6 +4511,7 @@ class FriendlyLauncher(QMainWindow):
                 dialog = f"{Path(script).name}\n\nОбновление не требуется: файл актуален."
             self._append_output("> GitHub: " + message)
             self._github_show_result(message)
+            self._check_card_github_statuses(force=True)
             self.statusBar().showMessage("GitHub: " + message, 7000)
             QMessageBox.information(self, "GitHub · Проверка завершена", dialog)
             return
@@ -4382,6 +4561,7 @@ class FriendlyLauncher(QMainWindow):
                     self._github_show_result(
                         f"{path.name}: проверено {checked} файлов, скачано {downloaded}, "
                         f"обновлено {changed}. Обновление установлено.")
+                    self._check_card_github_statuses(force=True)
                     QMessageBox.information(
                         self, "GitHub", "Приложение обновлено целиком.\n"
                         + "Проверено файлов: " + str(checked)
@@ -4411,6 +4591,7 @@ class FriendlyLauncher(QMainWindow):
                     self._editor_load_file(script)
                 self._update_script_preview()
                 self._github_show_result(path.name + ": файл обновлён из GitHub.")
+                self._check_card_github_statuses(force=True)
                 QMessageBox.information(self, "GitHub", "Скрипт обновлён.\nРезервная копия:\n" + str(backup))
             except Exception as exc:
                 self._append_error("! GitHub: " + str(exc))
@@ -4421,6 +4602,7 @@ class FriendlyLauncher(QMainWindow):
             commit = result.get("commit") or "не указан"
             self._append_output("> GitHub: отправлено. Коммит: " + commit)
             self._github_show_result(Path(script).name + ": отправлено в GitHub. Коммит: " + commit)
+            self._check_card_github_statuses(force=True)
             QMessageBox.information(self, "GitHub", "Скрипт отправлен.\nКоммит: " + commit)
         self.statusBar().showMessage("GitHub: операция завершена", 5000)
 
