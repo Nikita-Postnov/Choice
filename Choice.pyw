@@ -786,18 +786,23 @@ class Settings:
 
     @staticmethod
     def load(path: Path) -> "Settings":
-        if not path.exists():
-            return Settings()
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            data = portable_load(data, path)
-            s = Settings()
-            for k, v in data.items():
-                if hasattr(s, k):
-                    setattr(s, k, v)
-            return s
-        except Exception:
-            return Settings()
+        backup = path.with_name(path.name + ".bak")
+        for source in (path, backup):
+            try:
+                data = json.loads(source.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    continue
+                data = portable_load(data, path)
+                s = Settings()
+                for k, v in data.items():
+                    if hasattr(s, k):
+                        setattr(s, k, v)
+                if source == backup:
+                    PORTABLE_LOG.append("Настройки восстановлены из резервной копии")
+                return s
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
+        return Settings()
 
     def save(self, path: Path) -> None:
         data = {
@@ -835,8 +840,28 @@ class Settings:
         data = portable_dump(data)
         # Через временный файл: оборванная запись не испортит конфиг.
         tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        backup = path.with_name(path.name + ".bak")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with tmp.open("w", encoding="utf-8") as stream:
+                json.dump(data, stream, ensure_ascii=False, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if path.is_file():
+                try:
+                    previous = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(previous, dict):
+                        backup_tmp = backup.with_name(backup.name + ".tmp")
+                        try:
+                            shutil.copy2(path, backup_tmp)
+                            os.replace(backup_tmp, backup)
+                        finally:
+                            backup_tmp.unlink(missing_ok=True)
+                except (ValueError, OSError, TypeError):
+                    pass
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 # ============================================================
@@ -1700,6 +1725,7 @@ class FriendlyLauncher(QMainWindow):
         self.all_scripts = []
         self._allow_quit = False
         self._manually_stopped = set()
+        self._watchdog_failures = {}
         self._psutil_procs = {}
         self._proc_resource_cache = {}
         self._last_resource_sample = 0.0
@@ -2074,6 +2100,8 @@ class FriendlyLauncher(QMainWindow):
         self.hide()
 
     def _tray_quit(self) -> None:
+        if not self._editor_confirm_discard():
+            return
         self._allow_quit = True
         try:
             if hasattr(self, "tray") and self.tray:
@@ -3054,6 +3082,8 @@ class FriendlyLauncher(QMainWindow):
         self._editor_load_file(script)
 
     def _editor_load_file(self, path: str) -> None:
+        if not self._editor_confirm_discard():
+            return
         p = Path(path)
         if not p.exists():
             QMessageBox.warning(self, "Редактор", f"Файл не найден: {path}")
@@ -3065,6 +3095,7 @@ class FriendlyLauncher(QMainWindow):
             return
         self._editor_file_path = str(p)
         self.code_editor.setPlainText(text)
+        self.code_editor.document().setModified(False)
         self.editor_file_label.setText(f"📝 {p.name}")
         self.editor_file_label.setToolTip(str(p))
         self.statusBar().showMessage(f"Загружен в редактор: {p.name}", 3000)
@@ -3074,17 +3105,45 @@ class FriendlyLauncher(QMainWindow):
                 self.output_tabs.setCurrentIndex(i)
                 return
 
-    def _editor_save(self) -> None:
+    def _editor_confirm_discard(self) -> bool:
+        if not self._editor_file_path or not self.code_editor.document().isModified():
+            return True
+        choice = QMessageBox.question(
+            self, "Несохранённый код",
+            "Изменения в редакторе ещё не сохранены. Сохранить их?",
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
+            QMessageBox.Save,
+        )
+        if choice == QMessageBox.Cancel:
+            return False
+        if choice == QMessageBox.Save:
+            return self._editor_save()
+        return choice == QMessageBox.Discard
+
+    def _editor_save(self) -> bool:
         if not self._editor_file_path:
             QMessageBox.information(self, "Редактор", "Файл не загружен.")
-            return
+            return False
         p = Path(self._editor_file_path)
+        temp = p.with_name(p.name + ".choice.tmp")
+        backup = p.with_name(p.name + ".choice.bak")
         try:
             text = self.code_editor.toPlainText()
-            p.write_text(text, encoding="utf-8")
+            with temp.open("w", encoding="utf-8") as stream:
+                stream.write(text)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if p.is_file():
+                shutil.copy2(p, backup)
+            os.replace(temp, p)
+            self.code_editor.document().setModified(False)
             self.statusBar().showMessage(f"Сохранён: {p.name}", 3000)
+            return True
         except Exception as e:
             QMessageBox.warning(self, "Редактор", f"Не удалось сохранить: {e}")
+            return False
+        finally:
+            temp.unlink(missing_ok=True)
 
     def _editor_reload(self) -> None:
         if not self._editor_file_path:
@@ -3337,7 +3396,7 @@ class FriendlyLauncher(QMainWindow):
         if a:
             self.args_field.setText(a)
         else:
-            self.args_field.setText((self.settings.last_arguments or "").strip())
+            self.args_field.setText("")
 
     def _remember_args(self) -> None:
         s = (self._current_script_path() or "").strip()
@@ -3380,8 +3439,6 @@ class FriendlyLauncher(QMainWindow):
         raw = ""
         if script:
             raw = (self.settings.per_script_args or {}).get(script, "") or ""
-        if not raw:
-            raw = self.settings.last_arguments or ""
         return split_command_line(raw)
 
     def _workdir_for_script(self, script: str) -> str:
@@ -3731,6 +3788,8 @@ class FriendlyLauncher(QMainWindow):
             QMessageBox.warning(self, "Обновление Choice",
                 "Не найден Python для перезапуска: нет ни Runtime/pythonw.exe, "
                 "ни интерпретатора, которым запущен Choice.")
+            return
+        if not self._editor_confirm_discard():
             return
         cmd = [str(runner), result["helper"], "--target", result["target"],
                "--staged", result["staged"], "--pid", str(os.getpid()),
@@ -4495,15 +4554,31 @@ class FriendlyLauncher(QMainWindow):
 
         self._remove_run_item(rid)
 
-        # Watchdog: авто-перезапуск при падении
-        if script and exit_code != 0 and not was_stopped and self._is_watchdog_enabled(script):
-            self._append_output(f"\n🔄 Watchdog: автоматический перезапуск {script_name} через 2 секунды...")
-            self._tray_notify(
-                f"Watchdog: перезапуск {script_name}",
-                f"Скрипт упал с кодом {exit_code}, перезапускаю...",
-                QSystemTrayIcon.Warning,
-            )
-            QTimer.singleShot(2000, lambda: self._start_script_direct(script, clear_output=False))
+        # Ограничение циклических падений: не более пяти за пять минут.
+        if script and not was_stopped and self._is_watchdog_enabled(script):
+            if exit_code == 0 and exit_status == QProcess.NormalExit:
+                self._watchdog_failures.pop(script, None)
+            else:
+                now = time.monotonic()
+                history = [t for t in self._watchdog_failures.get(script, []) if now - t < 300]
+                history.append(now)
+                self._watchdog_failures[script] = history
+                if len(history) >= 5:
+                    self._append_error(
+                        f"Watchdog: {script_name} завершался с ошибкой пять раз за пять минут; "
+                        "автоперезапуск приостановлен.")
+                    self._tray_notify("Watchdog: остановлен " + script_name,
+                                      "Пять сбоев за пять минут", QSystemTrayIcon.Critical)
+                else:
+                    delay = min(60, 2 ** len(history))
+                    self._append_output(
+                        f"Watchdog: {script_name}, сбой {len(history)}/5, "
+                        f"повтор через {delay} с")
+                    QTimer.singleShot(delay * 1000,
+                        lambda name=script: (
+                            self._start_script_direct(name, clear_output=False)
+                            if not self._allow_quit and not self._is_same_script_running(name)
+                            and self._is_watchdog_enabled(name) else None))
 
     def _on_error(self, rid: int, err: QProcess.ProcessError) -> None:
         dn = self._display_no_for_rid(rid)
