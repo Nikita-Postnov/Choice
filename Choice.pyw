@@ -3281,6 +3281,8 @@ class FriendlyLauncher(QMainWindow):
         github_settings.setEnabled(exists)
 
         manage_menu = menu.addMenu("Управление скриптом")
+        program_settings = manage_menu.addAction("Параметры запуска и вывод…")
+        manage_menu.addSeparator()
         fav = manage_menu.addAction("Избранное")
         fav.setCheckable(True)
         fav.setChecked(script in (self.settings.favorites or []))
@@ -3341,6 +3343,10 @@ class FriendlyLauncher(QMainWindow):
             self._github_start("push")
         elif selected == github_settings:
             self._github_configure_current()
+        elif selected == program_settings:
+            self.main_pages.setCurrentIndex(1)
+            self._set_current_script(script)
+            self._highlight_script_in_list(script)
         elif selected == fav:
             self._toggle_favorite()
         elif selected == autostart:
