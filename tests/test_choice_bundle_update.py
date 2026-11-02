@@ -82,6 +82,133 @@ class BundleFilesTests(unittest.TestCase):
         self.assertEqual(self.main.read_text(),"print('old')\n")
         self.assertFalse((self.root/"noteapp").exists())
 
+    def incremental_listing(self, files):
+        listing = {
+            "Other_dev": [
+                {"type": "file", "path": "Other_dev/notes_app.py",
+                 "sha": sha(files["notes_app.py"]), "size": len(files["notes_app.py"])},
+            ],
+            "Other_dev/noteapp": [
+                {"type": "file", "path": "Other_dev/noteapp/__init__.py",
+                 "sha": sha(files["noteapp/__init__.py"]),
+                 "size": len(files["noteapp/__init__.py"])},
+                {"type": "dir", "path": "Other_dev/noteapp/app"},
+                {"type": "dir", "path": "Other_dev/noteapp/widgets"},
+            ],
+            "Other_dev/noteapp/app": [
+                {"type": "file", "path": "Other_dev/noteapp/app/" + name,
+                 "sha": sha(files["noteapp/app/" + name]),
+                 "size": len(files["noteapp/app/" + name])}
+                for name in ("__init__.py", "tray.py")
+            ],
+            "Other_dev/noteapp/widgets": [
+                {"type": "file", "path": "Other_dev/noteapp/widgets/" + name,
+                 "sha": sha(files["noteapp/widgets/" + name]),
+                 "size": len(files["noteapp/widgets/" + name])}
+                for name in ("__init__.py", "dialogs.py")
+            ],
+        }
+        return listing
+
+    def populate_local_bundle(self, files):
+        for label, payload in files.items():
+            target = self.root / label
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(payload)
+
+    def test_incremental_current_bundle_skips_all_blob_downloads(self):
+        files = self.files()
+        self.populate_local_bundle(files)
+        listing = self.incremental_listing(files)
+        stats, progress = {}, []
+        with patch.object(choice, "choice_github_directory",
+                          side_effect=lambda *_args: listing[_args[-1]]) as directories, \
+             patch.object(choice, "choice_github_blob",
+                          side_effect=AssertionError("No blobs must be downloaded")) as blobs:
+            result = choice.choice_fetch_github_bundle_incremental(
+                CONFIG, "", str(self.main),
+                progress=lambda *args: progress.append(args), stats=stats)
+        self.assertEqual(result, files)
+        self.assertEqual(stats, {"checked": len(files), "downloaded": 0})
+        self.assertEqual(directories.call_count, 4)
+        blobs.assert_not_called()
+        self.assertIn("скачивание не требуется", progress[-1][2])
+        self.assertFalse((self.root / ".choice_backups").exists())
+
+    def test_incremental_downloads_only_modified_and_missing_files(self):
+        files = self.files()
+        self.populate_local_bundle(files)
+        tray = self.root / "noteapp/app/tray.py"
+        tray.write_bytes(b"TRAY_VERSION=1\n")
+        dialog = self.root / "noteapp/widgets/dialogs.py"
+        dialog.unlink()
+        listing = self.incremental_listing(files)
+        by_sha = {sha(payload): payload for payload in files.values()}
+        stats, progress = {}, []
+        with patch.object(choice, "choice_github_directory",
+                          side_effect=lambda *_args: listing[_args[-1]]), \
+             patch.object(choice, "choice_github_blob",
+                          side_effect=lambda _cfg, _token, key: by_sha[key]) as blobs:
+            result = choice.choice_fetch_github_bundle_incremental(
+                CONFIG, "", str(self.main),
+                progress=lambda *args: progress.append(args), stats=stats)
+        self.assertEqual(result, files)
+        self.assertEqual(stats, {"checked": len(files), "downloaded": 2})
+        self.assertEqual(blobs.call_count, 2)
+        self.assertEqual({call.args[2] for call in blobs.call_args_list},
+                         {sha(files["noteapp/app/tray.py"]), sha(files["noteapp/widgets/dialogs.py"])})
+        self.assertTrue(any(p[:2] == (2, 2) for p in progress))
+        backup, changed = choice.choice_install_github_bundle(str(self.main), result)
+        self.assertEqual(changed, 2)
+        self.assertEqual(tray.read_bytes(), files["noteapp/app/tray.py"])
+        self.assertEqual(dialog.read_bytes(), files["noteapp/widgets/dialogs.py"])
+        manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(manifest["changed"]),
+                         {"noteapp/app/tray.py", "noteapp/widgets/dialogs.py"})
+        self.assertNotIn("notes_app.py", manifest["changed"])
+
+    def test_incremental_downloads_changed_primary_only(self):
+        files = self.files()
+        self.populate_local_bundle(files)
+        self.main.write_bytes(b"print('old main')\n")
+        listing = self.incremental_listing(files)
+        by_sha = {sha(payload): payload for payload in files.values()}
+        stats = {}
+        with patch.object(choice, "choice_github_directory",
+                          side_effect=lambda *_args: listing[_args[-1]]), \
+             patch.object(choice, "choice_github_blob",
+                          side_effect=lambda _cfg, _token, key: by_sha[key]) as blobs:
+            result = choice.choice_fetch_github_bundle_incremental(
+                CONFIG, "", str(self.main), stats=stats)
+        self.assertEqual(result, files)
+        self.assertEqual(stats["downloaded"], 1)
+        blobs.assert_called_once_with(CONFIG, "", sha(files["notes_app.py"]))
+
+    def test_incremental_rejects_invalid_remote_sha_before_download(self):
+        files = self.files()
+        self.populate_local_bundle(files)
+        listing = self.incremental_listing(files)
+        listing["Other_dev/noteapp/app"][1]["sha"] = "invalid"
+        with patch.object(choice, "choice_github_directory",
+                          side_effect=lambda *_args: listing[_args[-1]]), \
+             patch.object(choice, "choice_github_blob") as blobs:
+            with self.assertRaises(ValueError):
+                choice.choice_fetch_github_bundle_incremental(CONFIG, "", str(self.main))
+        blobs.assert_not_called()
+
+    def test_incremental_rejects_download_with_wrong_size(self):
+        files = self.files()
+        listing = self.incremental_listing(files)
+        by_sha = {sha(payload): payload for payload in files.values()}
+        with patch.object(choice, "choice_github_directory",
+                          side_effect=lambda *_args: listing[_args[-1]]), \
+             patch.object(choice, "choice_github_blob",
+                          side_effect=lambda _cfg, _token, key:
+                              b"bad" if key == sha(files["noteapp/app/tray.py"]) else by_sha[key]):
+            with self.assertRaises(ValueError):
+                choice.choice_fetch_github_bundle_incremental(CONFIG, "", str(self.main))
+        self.assertEqual(self.main.read_text(), "print('old')\n")
+
     def test_refuses_bad_remote_path(self):
         for path in ("noteapp/../Data/notes.db","noteapp/.choice_backups/p.py","noteapp/Data/config.py",
                      "noteapp/app/__pycache__/x.py","noteapp/a.py/../../x.py","noteapp/readme.exe"):
@@ -198,8 +325,7 @@ class ChoiceUiTests(unittest.TestCase):
         output=[]
         self.window._github_signal.finished.connect(lambda value,error:output.append((value,error)))
         files={"notes_app.py":b"print('old')\n","noteapp/__init__.py":b""}
-        with (patch.object(choice,"github_api_script",return_value={"content":files["notes_app.py"],"sha":"123"}),
-              patch.object(choice,"choice_fetch_github_bundle",return_value=files)):
+        with patch.object(choice,"choice_fetch_github_bundle_incremental",return_value=files):
             self.window._github_worker("pull",str(self.script),CONFIG,"")
         self.assertEqual(output[0][0]["bundle"],files)
         self.assertFalse(output[0][0]["unchanged"])
