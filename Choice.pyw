@@ -2006,8 +2006,9 @@ class FriendlyLauncher(QMainWindow):
         script = (script or "").strip()
         if not script or not Path(script).exists():
             return
-        if self._is_same_script_running(script):
-            self.statusBar().showMessage(f"Уже запущен: {Path(script).name}", 2000)
+        ids = self._run_ids_for_script(script)
+        if ids:
+            self._stop_run_ids(ids)
             return
         self._set_current_script(script)
         self.run_script()
@@ -2019,7 +2020,8 @@ class FriendlyLauncher(QMainWindow):
         current = ((self.settings.per_script_hotkey or {}).get(script, "") or "").strip()
         text, ok = QInputDialog.getText(
             self, "Горячая клавиша",
-            "Введи комбинацию (Ctrl+Shift+1 или Ctrl+Alt+F5 — глобально):\n\nСкрипт: "
+            "Введи комбинацию (Ctrl+Shift+1 или Ctrl+Alt+F5 — глобально).\n"
+            "Повторное нажатие остановит приложение.\n\nСкрипт: "
             f"{Path(script).name}\nТекущая: "
             f"{current or '—'}",
             text=current,
@@ -2580,6 +2582,8 @@ class FriendlyLauncher(QMainWindow):
         for name in sorted(profiles):
             menu = self.profiles_menu.addMenu(name)
             menu.addAction("Запустить профиль", lambda n=name: self._activate_profile(n))
+            menu.addAction("Переключиться на профиль…",
+                           lambda n=name: self._activate_profile(n, replace=True))
             menu.addAction("Удалить профиль", lambda n=name: self._remove_profile(n))
 
     def _save_running_profile(self) -> None:
@@ -2613,7 +2617,7 @@ class FriendlyLauncher(QMainWindow):
         (self.settings.launch_profiles or {}).pop(name, None)
         self._save_settings()
 
-    def _activate_profile(self, name: str) -> None:
+    def _activate_profile(self, name: str, *, replace: bool = False) -> None:
         scripts = (self.settings.launch_profiles or {}).get(name, [])
         if not isinstance(scripts, list):
             return
@@ -2622,9 +2626,25 @@ class FriendlyLauncher(QMainWindow):
             QMessageBox.warning(self, "Профили",
                 "Некоторые файлы профиля не найдены:\n" + "\n".join(map(str, missing[:8])))
             return
-        for index, script in enumerate(dict.fromkeys(scripts)):
+        selected = list(dict.fromkeys(scripts))
+        delay = 0
+        if replace:
+            extras = [
+                rid for rid, info in self.proc_info.items()
+                if info.get("script") not in selected and rid in self.processes
+                and self.processes[rid].state() != QProcess.NotRunning]
+            if extras:
+                message = ("Остановить " + str(len(extras)) +
+                           " приложений вне профиля «" + name + "»?\n"
+                           "Несохранённые данные в них могут быть потеряны.")
+                if QMessageBox.question(self, "Переключение профиля", message,
+                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                    return
+                self._stop_run_ids(extras)
+                delay = 3100
+        for index, script in enumerate(selected):
             if not self._is_same_script_running(script):
-                QTimer.singleShot(index * 350,
+                QTimer.singleShot(delay + index * 350,
                     lambda path=script: self._start_script_direct(path, clear_output=False))
         self.statusBar().showMessage("Запуск профиля: " + name, 5000)
 
