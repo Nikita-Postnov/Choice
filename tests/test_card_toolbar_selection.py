@@ -35,6 +35,8 @@ class SelectedHomeCardsTests(unittest.TestCase):
         self.screenshot = root / "Screenshot.py"
         self.nicholas.write_text("pass\n", encoding="utf-8")
         self.screenshot.write_text("pass\n", encoding="utf-8")
+        self.nicholas = self.nicholas.resolve()
+        self.screenshot = self.screenshot.resolve()
         config = root / "Data" / "launcher_config.json"
         config.parent.mkdir()
         config_patch = patch.object(choice, "config_file", return_value=config)
