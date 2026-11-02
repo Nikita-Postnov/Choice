@@ -223,6 +223,44 @@ class ManualChoiceCardsTests(unittest.TestCase):
         self.assertTrue(stored["per_script_icon"])
         self.assertEqual(choice.Settings.load(self.config).per_script_icon[str(self.script)], mapped)
 
+    def test_can_choose_real_ico_and_display_it_on_card(self):
+        self.window._pin_home_card(str(self.script))
+        self.window._set_current_script(str(self.script))
+        png = self.path / "source-icon.png"
+        pixmap = QPixmap(128, 128)
+        pixmap.fill(QColor("#1565C0"))
+        self.assertTrue(pixmap.save(str(png), "PNG"))
+        ico = choice.choice_windows_ico_for_png(png)
+        self.assertTrue(ico.is_file())
+        with patch.object(choice, "app_folder", return_value=self.path), \
+             patch.object(choice.QFileDialog, "getOpenFileName",
+                          return_value=(str(ico), "Иконки")):
+            self.window._pick_icon_for_current_script()
+        cached = Path(self.window.settings.per_script_icon[str(self.script)])
+        self.assertEqual(cached.suffix, ".png")
+        self.assertTrue(cached.with_suffix(".ico").is_file())
+        icon_label = next(
+            w for w in self.window.cards_home._tiles[str(self.script)].findChildren(QLabel)
+            if w.pixmap() is not None and not w.pixmap().isNull()
+        )
+        self.assertEqual(icon_label.pixmap().toImage().pixelColor(18, 18),
+                         QColor("#1565C0"))
+
+    def test_large_ico_frame_is_normalized_to_256_pixels(self):
+        source = self.path / "large-icon.ico"
+        source.write_bytes(b"existing ico data")
+        large = QPixmap(512, 768)
+        large.fill(QColor("#EF5350"))
+        with patch.object(choice, "app_folder", return_value=self.path), \
+             patch.object(choice, "choice_load_custom_icon", return_value=large):
+            saved = choice.choice_save_custom_icon(str(self.script), source)
+        image = QPixmap(str(saved))
+        self.assertFalse(image.isNull())
+        self.assertLessEqual(image.width(), 256)
+        self.assertLessEqual(image.height(), 256)
+        self.assertEqual((image.width(), image.height()), (171, 256))
+        self.assertTrue(saved.with_suffix(".ico").is_file())
+
     def test_reset_icon_updates_card_immediately_and_preserves_source(self):
         self.window._pin_home_card(str(self.script))
         self.window._set_current_script(str(self.script))
