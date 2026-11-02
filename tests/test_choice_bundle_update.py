@@ -68,10 +68,16 @@ class BundleFilesTests(unittest.TestCase):
             ],
         }
         by_hash={sha(value):value for path,value in files.items() if path!="notes_app.py"}
+        progress=[]
         with patch.object(choice,"choice_github_directory",side_effect=lambda *_a:listing[_a[-1]]),patch.object(
                 choice,"choice_github_blob",side_effect=lambda _cfg,_token,key:by_hash[key]) as download:
-            result=choice.choice_fetch_github_bundle(CONFIG,"",str(self.main),files["notes_app.py"])
+            result=choice.choice_fetch_github_bundle(
+                CONFIG,"",str(self.main),files["notes_app.py"],progress=lambda *values:progress.append(values))
         self.assertEqual(result,files)
+        self.assertEqual(progress[-1][:2],(len(files),len(files)))
+        self.assertTrue(any(item[:2]==(1,len(files)) for item in progress))
+        self.assertEqual(len([x for x in progress if x[1]==len(files) and x[2].startswith("Загружен")]),len(files))
+        self.assertTrue(any(item[1]==0 for item in progress))
         self.assertEqual(download.call_count,5)
         self.assertEqual(self.main.read_text(),"print('old')\n")
         self.assertFalse((self.root/"noteapp").exists())
