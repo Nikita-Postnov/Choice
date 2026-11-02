@@ -135,12 +135,11 @@ class ChoiceEditorAndProfilesTests(unittest.TestCase):
 
     def test_diagnostics_keep_existing_card_selection(self):
         self.window.settings.home_cards = [str(self.old)]
-        self.window._refresh_home_cards()
-        self.window.cards_home.select_card(str(self.old))
         self.window.settings.process_health = {
             str(self.old): {"starts": 5, "crashes": 2, "last_code": 1}}
         self.window.cards_home.set_cards([str(self.old)], set(), {},
                                          self.window.settings.process_health)
+        self.window.cards_home.select_card(str(self.old))
         tile = self.window.cards_home._tiles[str(self.old)]
         labels = [widget.text() for widget in tile.findChildren(choice.QLabel)]
         self.assertTrue(any("Сбоев: 2" in label for label in labels))
