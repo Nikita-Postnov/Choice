@@ -1756,7 +1756,7 @@ class ChoiceHotkeyEvents(QAbstractNativeEventFilter):
         self.launcher = launcher
 
     def nativeEventFilter(self, event_type, message):
-        if not str(event_type).startswith("windows_"):
+        if "windows_" not in str(event_type):
             return False, 0
         try:
             from ctypes import wintypes
@@ -1783,6 +1783,7 @@ class FriendlyLauncher(QMainWindow):
         self.all_scripts = []
         self._allow_quit = False
         self._manually_stopped = set()
+        self._pending_restarts = {}
         self._watchdog_failures = {}
         self._psutil_procs = {}
         self._proc_resource_cache = {}
@@ -3349,32 +3350,16 @@ class FriendlyLauncher(QMainWindow):
     # Перезапуск
     # ------------------------------------------------------------
     def _restart_selected(self) -> None:
-        """Restart: stop selected running process, then re-run."""
+        """Асинхронно завершаем процесс и перезапускаем его после события finished."""
         ids = self._selected_run_ids()
-        if ids:
-            # Перезапускаем первый выбранный
-            rid = ids[0]
-            info = self.proc_info.get(rid, {})
-            script = info.get("script", "")
-            if not script:
-                return
-            p = self.processes.get(rid)
-            if p and p.state() != QProcess.NotRunning:
-                self._manually_stopped.add(rid)
-                pid = p.processId()
-                family = self._own_family(pid)
-                p.terminate()
-                p.waitForFinished(2000)
-                if p.state() != QProcess.NotRunning:
-                    self._kill_process_tree(pid)
-                    p.kill()
-                self._kill_family(family)
-            self._remove_run_item(rid)
-            self._set_current_script(script)
-            QTimer.singleShot(300, self.run_script)
-        else:
-            # Ничего не выбрано — просто запускаем текущий
+        if not ids:
             self.run_script()
+            return
+        rid = ids[0]
+        script = self.proc_info.get(rid, {}).get("script", "")
+        if script and rid in self.processes:
+            self._pending_restarts[rid] = script
+            self._stop_run_ids([rid])
 
     def _run_first_visible_script(self) -> None:
         if self.scripts_list.count() <= 0:
@@ -3693,6 +3678,7 @@ class FriendlyLauncher(QMainWindow):
 
         p.readyReadStandardOutput.connect(partial(self._on_stdout, rid))
         p.readyReadStandardError.connect(partial(self._on_stderr, rid))
+        p.started.connect(partial(self._on_process_started, rid))
         p.finished.connect(partial(self._on_finished, rid))
         p.errorOccurred.connect(partial(self._on_error, rid))
 
@@ -3722,17 +3708,6 @@ class FriendlyLauncher(QMainWindow):
         self._renumber_running_items()
 
         p.start(py, ["-u", script] + list(args))
-        if not p.waitForStarted(3000):
-            err = p.errorString()
-            self._append_error(f"! Autostart: не удалось запустить {Path(script).name}. QProcess: {err}")
-            self._remove_run_item(rid)
-            return
-
-        try:
-            pid = int(p.processId())
-        except Exception:
-            pid = 0
-        self._update_run_item_title(rid, pid)
         self._update_stop_enabled()
 
     def _run_autostart_scripts(self) -> None:
@@ -4477,6 +4452,7 @@ class FriendlyLauncher(QMainWindow):
 
         p.readyReadStandardOutput.connect(partial(self._on_stdout, rid))
         p.readyReadStandardError.connect(partial(self._on_stderr, rid))
+        p.started.connect(partial(self._on_process_started, rid))
         p.finished.connect(partial(self._on_finished, rid))
         p.errorOccurred.connect(partial(self._on_error, rid))
 
@@ -4504,12 +4480,6 @@ class FriendlyLauncher(QMainWindow):
         self._renumber_running_items()
 
         p.start(py, ["-u", script] + args)
-        if not p.waitForStarted(3000):
-            err = p.errorString()
-            self._append_error(f"! Не удалось запустить процесс #{rid}. QProcess: {err}")
-            self._remove_run_item(rid)
-            QMessageBox.critical(self, "Ошибка", f"Не удалось запустить процесс #{rid}.\n\nПричина: {err}")
-            return
 
         self.settings.per_script_workdir = self.settings.per_script_workdir or {}
         self.settings.per_script_workdir[script] = workdir
@@ -4523,13 +4493,8 @@ class FriendlyLauncher(QMainWindow):
         })
         self.settings.recent_runs = self.settings.recent_runs[:30]
 
-        try:
-            pid = int(p.processId())
-        except Exception:
-            pid = 0
-        self._update_run_item_title(rid, pid)
         self._update_stop_enabled()
-        self.statusBar().showMessage("Процесс запущен", 3000)
+        self.statusBar().showMessage("Запуск процесса…", 3000)
         self._save_settings()
         self._refresh_recent_list()
 
@@ -4563,7 +4528,6 @@ class FriendlyLauncher(QMainWindow):
             self._manually_stopped.add(rid)
             try:
                 p.write(b"\x03")
-                p.waitForBytesWritten(200)
             except Exception:
                 pass
             p.terminate()
@@ -4676,11 +4640,22 @@ class FriendlyLauncher(QMainWindow):
         self.processes.clear()
         self.proc_start_time.clear()
         self.proc_info.clear()
+        self._pending_restarts.clear()
         self._psutil_procs.clear()
 
     # ------------------------------------------------------------
     # Вывод процессов
     # ------------------------------------------------------------
+    def _on_process_started(self, rid: int) -> None:
+        p = self.processes.get(rid)
+        if p is None:
+            return
+        self._update_run_item_title(rid, int(p.processId()))
+        self._update_stop_enabled()
+        self._refresh_home_cards()
+        self.statusBar().showMessage("Процесс запущен: "
+                                     + Path(self.proc_info.get(rid, {}).get("script", "")).name, 3000)
+
     def _on_stdout(self, rid: int) -> None:
         p = self.processes.get(rid)
         if not p:
@@ -4771,6 +4746,10 @@ class FriendlyLauncher(QMainWindow):
             )
 
         self._remove_run_item(rid)
+        restart = self._pending_restarts.pop(rid, None)
+        if restart and not self._allow_quit:
+            QTimer.singleShot(350, lambda path=restart: self._start_script_direct(
+                path, clear_output=False))
 
         # Ограничение циклических падений: не более пяти за пять минут.
         if script and not was_stopped and self._is_watchdog_enabled(script):
