@@ -43,6 +43,7 @@ from PySide6.QtCore import (
     QByteArray,
     QProcess,
     QProcessEnvironment,
+    QAbstractNativeEventFilter,
     QRegularExpression,
     QRectF,
     QSize,
@@ -1601,12 +1602,15 @@ class ManualCardsHome(QWidget):
         self.select_card(path)
         self.stopRequested.emit(path)
 
-    def set_cards(self, paths, active, icons):
+    def set_cards(self, paths, active, icons, health=None):
         paths = list(paths)
         active = set(active)
         icons = dict(icons)
-        if paths != self._paths or active != self._active or icons != self._icons:
+        health = dict(health or {})
+        if (paths != self._paths or active != self._active or icons != self._icons
+                or health != getattr(self, "_health", {})):
             self._paths, self._active, self._icons = paths, active, icons
+            self._health = health
             if self._selected_path not in self._paths and self._selected_path:
                 self._selected_path = ""
                 self.selectionChanged.emit("")
@@ -1692,8 +1696,11 @@ class ManualCardsHome(QWidget):
         file_row.addWidget(language_badge)
         column.addLayout(file_row)
 
+        health = getattr(self, "_health", {}).get(path, {})
+        crashes = int(health.get("crashes", 0)) if isinstance(health, dict) else 0
         status = QLabel(
-            "● Работает" if active else "● Доступно" if found else "● Файл не найден", tile
+            "● Работает" if active else "● Файл не найден" if not found
+            else f"● Сбоев: {crashes}" if crashes else "● Доступно", tile
         )
         status.setStyleSheet(
             f"color: {NP['green'] if active else NP['muted'] if found else NP['red']}; border: none;"
@@ -1719,6 +1726,51 @@ class ManualCardsHome(QWidget):
         return tile
 
 
+def parse_global_hotkey(value: str):
+    """Допускаем только явные комбинации Ctrl+Alt/Shift+буква, цифра либо F-клавиша."""
+    parts = [part.strip().upper() for part in str(value or "").split("+")]
+    if len(parts) < 3 or len(set(parts)) != len(parts):
+        return None
+    mods = {"CTRL": 0x0002, "CONTROL": 0x0002,
+            "ALT": 0x0001, "SHIFT": 0x0004, "WIN": 0x0008}
+    key = parts[-1]
+    if len(key) == 1 and key in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789":
+        vk = ord(key)
+    elif key.startswith("F") and key[1:].isdigit() and 1 <= int(key[1:]) <= 24:
+        vk = 0x70 + int(key[1:]) - 1
+    else:
+        return None
+    mask = 0
+    for part in parts[:-1]:
+        if part not in mods or mask & mods[part]:
+            return None
+        mask |= mods[part]
+    if not (mask & 0x0002) or not (mask & (0x0001 | 0x0004)):
+        return None
+    return (mask | 0x4000, vk)
+
+
+class ChoiceHotkeyEvents(QAbstractNativeEventFilter):
+    def __init__(self, launcher):
+        super().__init__()
+        self.launcher = launcher
+
+    def nativeEventFilter(self, event_type, message):
+        if not str(event_type).startswith("windows_"):
+            return False, 0
+        try:
+            from ctypes import wintypes
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message == 0x0312:
+                script = self.launcher._global_hotkeys.get(int(msg.wParam))
+                if script:
+                    QTimer.singleShot(0, lambda path=script: self.launcher._hotkey_run_script(path))
+                    return True, 0
+        except (ValueError, TypeError, OSError):
+            pass
+        return False, 0
+
+
 class FriendlyLauncher(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -1737,6 +1789,8 @@ class FriendlyLauncher(QMainWindow):
         self._last_resource_sample = 0.0
         self._home_running_signature = None
         self._hotkey_shortcuts = []
+        self._global_hotkeys = {}
+        self._native_hotkey_filter = None
         self._github_token = ""
         self._github_busy = False
         self._github_signal = ChoiceGitHubSignal(self)
@@ -1865,7 +1919,17 @@ class FriendlyLauncher(QMainWindow):
     # ------------------------------------------------------------
     # Горячие клавиши (внутри окна)
     # ------------------------------------------------------------
+    def _unregister_global_hotkeys(self) -> None:
+        if running_on_windows():
+            try:
+                for identifier in self._global_hotkeys:
+                    ctypes.windll.user32.UnregisterHotKey(int(self.winId()), identifier)
+            except (OSError, AttributeError):
+                pass
+        self._global_hotkeys.clear()
+
     def _rebuild_hotkeys(self) -> None:
+        self._unregister_global_hotkeys()
         for sc in self._hotkey_shortcuts:
             try:
                 sc.setEnabled(False)
@@ -1879,12 +1943,27 @@ class FriendlyLauncher(QMainWindow):
             key_str = (key_str or "").strip()
             if not key_str:
                 continue
+            if running_on_windows():
+                combo = parse_global_hotkey(key_str)
+                if combo:
+                    identifier = 0xA000 + len(self._global_hotkeys)
+                    try:
+                        if ctypes.windll.user32.RegisterHotKey(
+                                int(self.winId()), identifier, combo[0], combo[1]):
+                            self._global_hotkeys[identifier] = script
+                            continue
+                    except (OSError, AttributeError):
+                        pass
+                    self._append_error("Горячая клавиша занята или недоступна: " + key_str)
             try:
                 sc = QShortcut(QKeySequence(key_str), self)
                 sc.activated.connect(partial(self._hotkey_run_script, script))
                 self._hotkey_shortcuts.append(sc)
             except Exception:
                 pass
+        if self._native_hotkey_filter is None and running_on_windows():
+            self._native_hotkey_filter = ChoiceHotkeyEvents(self)
+            QApplication.instance().installNativeEventFilter(self._native_hotkey_filter)
 
     def _hotkey_run_script(self, script: str) -> None:
         script = (script or "").strip()
@@ -1903,7 +1982,7 @@ class FriendlyLauncher(QMainWindow):
         current = ((self.settings.per_script_hotkey or {}).get(script, "") or "").strip()
         text, ok = QInputDialog.getText(
             self, "Горячая клавиша",
-            "Введи комбинацию (напр. Ctrl+Shift+1, Alt+F5):\n\nСкрипт: "
+            "Введи комбинацию (Ctrl+Shift+1 или Ctrl+Alt+F5 — глобально):\n\nСкрипт: "
             f"{Path(script).name}\nТекущая: "
             f"{current or '—'}",
             text=current,
@@ -2117,6 +2196,7 @@ class FriendlyLauncher(QMainWindow):
     def _tray_quit(self) -> None:
         if not self._editor_confirm_discard():
             return
+        self._unregister_global_hotkeys()
         self._allow_quit = True
         try:
             if hasattr(self, "tray") and self.tray:
@@ -2772,7 +2852,8 @@ class FriendlyLauncher(QMainWindow):
             for rid, info in self.proc_info.items()
             if rid in self.processes and self.processes[rid].state() != QProcess.NotRunning
         }
-        self.cards_home.set_cards(chosen, running, self.settings.per_script_icon or {})
+        self.cards_home.set_cards(chosen, running, self.settings.per_script_icon or {},
+                                  self.settings.process_health or {})
 
     def _on_home_card_selected(self, script):
         if script:
@@ -4661,6 +4742,7 @@ class FriendlyLauncher(QMainWindow):
                 entry["crashes"] = int(entry.get("crashes", 0)) + 1
             self.settings.process_health = health
             self._save_debounce.start(350)
+            self._refresh_home_cards()
 
         self._append_output(f"\n[#{dn}] Finished ({script_name}): exit_code={exit_code}, status={status}{dur}")
         self.statusBar().showMessage(f"Завершено #{dn} ({script_name}): {status}, code={exit_code}", 5000)
