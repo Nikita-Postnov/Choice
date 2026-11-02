@@ -42,6 +42,7 @@ from typing import Optional
 
 from PySide6.QtCore import (
     Qt,
+    QFileInfo,
     QByteArray,
     QProcess,
     QProcessEnvironment,
@@ -80,6 +81,7 @@ from PySide6.QtWidgets import (
     QStyle,
     QComboBox,
     QFileDialog,
+    QFileIconProvider,
     QFormLayout,
     QGridLayout,
     QGroupBox,
@@ -1569,6 +1571,51 @@ class ChoiceGitHubSettingsDialog(QDialog):
 # ============================================================
 # Главное окно
 # ============================================================
+CHOICE_ICON_IMAGE_EXTENSIONS = frozenset({
+    ".ico", ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".svg",
+})
+CHOICE_ICON_EXECUTABLE_EXTENSIONS = frozenset({".exe", ".dll"})
+
+
+def choice_load_custom_icon(source: str | Path, size: int = 128) -> QPixmap:
+    """Читает изображения и значки EXE/DLL через системный Qt/Windows API."""
+    path = Path(source)
+    if not path.is_file():
+        return QPixmap()
+    ext = path.suffix.casefold()
+    if ext in CHOICE_ICON_IMAGE_EXTENSIONS:
+        icon = QIcon(str(path))
+    elif ext in CHOICE_ICON_EXECUTABLE_EXTENSIONS:
+        icon = QFileIconProvider().icon(QFileInfo(str(path)))
+    else:
+        return QPixmap()
+    if icon.isNull():
+        return QPixmap()
+    pixmap = icon.pixmap(size, size)
+    return pixmap if not pixmap.isNull() else QPixmap()
+
+
+def choice_save_custom_icon(script: str, icon_file: str | Path) -> Path:
+    """Хранит копию PNG внутри Data, обеспечивая переносимость папки Choice."""
+    image = choice_load_custom_icon(icon_file, 256)
+    if image.isNull():
+        raise ValueError("Формат изображения не поддерживается или иконка отсутствует.")
+    destination = app_folder() / DATA_DIRNAME / "choice_icons"
+    destination.mkdir(parents=True, exist_ok=True)
+    name = hashlib.sha256(
+        str(Path(script).resolve(strict=False)).casefold().encode("utf-8")
+    ).hexdigest()[:20] + ".png"
+    target = destination / name
+    temporary = destination / (name + ".tmp")
+    try:
+        if not image.save(str(temporary), "PNG"):
+            raise OSError("Qt не смог сохранить изображение в PNG.")
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target
+
+
 def python_card_icon() -> QIcon:
     """Встроенная сине-жёлтая иконка Python без внешних ресурсов."""
     pixmap = QPixmap(64, 64)
@@ -1751,12 +1798,12 @@ class ManualCardsHome(QWidget):
         self.select_card(path)
         self.stopRequested.emit(path)
 
-    def set_cards(self, paths, active, icons, health=None):
+    def set_cards(self, paths, active, icons, health=None, force=False):
         paths = list(paths)
         active = set(active)
         icons = dict(icons)
         health = dict(health or {})
-        if (paths != self._paths or active != self._active or icons != self._icons
+        if (force or paths != self._paths or active != self._active or icons != self._icons
                 or health != getattr(self, "_health", {})):
             self._paths, self._active, self._icons = paths, active, icons
             self._health = health
@@ -1840,10 +1887,10 @@ class ManualCardsHome(QWidget):
         top = QHBoxLayout()
         icon_label = QLabel(tile)
         icon_path = self._icons.get(path, "")
-        icon = QIcon(icon_path) if icon_path and Path(icon_path).is_file() else QIcon()
-        if icon.isNull():
-            icon = self._python_icon
-        icon_label.setPixmap(icon.pixmap(36, 36))
+        pixmap = choice_load_custom_icon(icon_path, 72) if icon_path else QPixmap()
+        if pixmap.isNull():
+            pixmap = self._python_icon.pixmap(72, 72)
+        icon_label.setPixmap(pixmap.scaled(36, 36, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         icon_label.setFixedSize(40, 40)
         icon_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         top.addWidget(icon_label)
@@ -3066,7 +3113,7 @@ class FriendlyLauncher(QMainWindow):
             f"Главная: подготовлено {len(added)} карточек приложений", 5000
         )
 
-    def _refresh_home_cards(self) -> None:
+    def _refresh_home_cards(self, force=False) -> None:
         if not hasattr(self, "cards_home"):
             return
         chosen = []
@@ -3082,7 +3129,7 @@ class FriendlyLauncher(QMainWindow):
             if rid in self.processes and self.processes[rid].state() != QProcess.NotRunning
         }
         self.cards_home.set_cards(chosen, running, self.settings.per_script_icon or {},
-                                  self.settings.process_health or {})
+                                  self.settings.process_health or {}, force=force)
         self.cards_home.set_github_statuses(self._card_github_statuses)
 
     def _check_card_github_statuses(self, force=False) -> None:
