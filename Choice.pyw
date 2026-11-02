@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import codecs
 import hashlib
 import threading
 import urllib.error
@@ -503,6 +504,22 @@ def program_for_script(script: str, py: str) -> str:
         if exe.is_file():
             return str(exe)
     return py
+
+
+def choice_output_encoding(env: QProcessEnvironment) -> str:
+    setting = (env.value("PYTHONIOENCODING") or "utf-8").split(":", 1)[0].strip()
+    try:
+        return codecs.lookup(setting or "utf-8").name
+    except LookupError:
+        return "utf-8"
+
+
+def choice_prepare_process_output(env: QProcessEnvironment, overrides: dict) -> str:
+    """Принудительно используем UTF-8 для Python, сохраняя явную настройку пользователя."""
+    env.insert("PYTHONIOENCODING", "utf-8:replace")
+    for key, value in overrides.items():
+        env.insert(key, value)
+    return choice_output_encoding(env)
 
 
 def apply_portable_env(env: QProcessEnvironment) -> None:
@@ -1927,6 +1944,7 @@ class FriendlyLauncher(QMainWindow):
         self._pending_restarts = {}
         self._watchdog_failures = {}
         self._psutil_procs = {}
+        self._output_decoders = {}
         self._proc_resource_cache = {}
         self._last_resource_sample = 0.0
         self._home_running_signature = None
@@ -3924,13 +3942,13 @@ class FriendlyLauncher(QMainWindow):
             apply_portable_env(env)
         if autostart:
             env.insert("CHOICE_AUTOSTART", "1")
-        for k, v in self._parse_env_editor().items():
-            env.insert(k, v)
+        output_encoding = choice_prepare_process_output(env, self._parse_env_editor())
         p.setProcessEnvironment(env)
 
         self.processes[rid] = p
         self.proc_start_time[rid] = time.time()
-        self.proc_info[rid] = {"script": script, "py": py, "args": args, "workdir": workdir}
+        self.proc_info[rid] = {"script": script, "py": py, "args": args, "workdir": workdir,
+                               "output_encoding": output_encoding}
         health = self.settings.process_health or {}
         entry = health.setdefault(script, {})
         entry["starts"] = int(entry.get("starts", 0)) + 1
@@ -4820,13 +4838,13 @@ class FriendlyLauncher(QMainWindow):
         env.insert("CHOICE_PID", str(os.getpid()))  # скрипт может закрыться вместе с Choice
         if is_portable_python(py):
             apply_portable_env(env)
-        for k, v in self._parse_env_editor().items():
-            env.insert(k, v)
+        output_encoding = choice_prepare_process_output(env, self._parse_env_editor())
         p.setProcessEnvironment(env)
 
         self.processes[rid] = p
         self.proc_start_time[rid] = time.time()
-        self.proc_info[rid] = {"script": script, "py": py, "args": args, "workdir": workdir}
+        self.proc_info[rid] = {"script": script, "py": py, "args": args, "workdir": workdir,
+                               "output_encoding": output_encoding}
         health = self.settings.process_health or {}
         entry = health.setdefault(script, {})
         entry["starts"] = int(entry.get("starts", 0)) + 1
@@ -5001,6 +5019,7 @@ class FriendlyLauncher(QMainWindow):
         self.proc_info.clear()
         self._pending_restarts.clear()
         self._psutil_procs.clear()
+        self._output_decoders.clear()
 
     # ------------------------------------------------------------
     # Вывод процессов
@@ -5015,39 +5034,61 @@ class FriendlyLauncher(QMainWindow):
         self.statusBar().showMessage("Процесс запущен: "
                                      + Path(self.proc_info.get(rid, {}).get("script", "")).name, 3000)
 
-    def _on_stdout(self, rid: int) -> None:
-        p = self.processes.get(rid)
-        if not p:
-            return
-        data = bytes(p.readAllStandardOutput()).decode(errors="replace")
-        if not data:
+    def _decode_process_output(self, rid: int, channel: str, payload: bytes,
+                               final: bool = False) -> str:
+        key = (rid, channel)
+        decoder = self._output_decoders.get(key)
+        if decoder is None:
+            encoding = self.proc_info.get(rid, {}).get("output_encoding", "utf-8")
+            decoder = codecs.getincrementaldecoder(encoding)(errors="replace")
+            self._output_decoders[key] = decoder
+        text = decoder.decode(payload, final=final)
+        if final:
+            self._output_decoders.pop(key, None)
+        return text
+
+    def _show_process_output(self, rid: int, channel: str, text: str) -> None:
+        if not text:
             return
         prefix = self._proc_prefix(rid)
-        for line in data.splitlines():
-            self._append_output(f"{prefix} {line}" if line else prefix)
+        writer = self._append_output if channel == "stdout" else self._append_error
+        for line in text.splitlines():
+            writer(f"{prefix} {line}" if line else prefix)
+        if channel == "stderr":
+            try:
+                if self.output_tabs.count() >= 2:
+                    keywords = ("traceback", "error", "exception", "fatal", "критическ")
+                    if any(word in text.lower() for word in keywords):
+                        self.output_tabs.setCurrentIndex(1)
+            except Exception:
+                pass
+
+    def _on_stdout(self, rid: int) -> None:
+        p = self.processes.get(rid)
+        if p is None:
+            return
+        text = self._decode_process_output(rid, "stdout", bytes(p.readAllStandardOutput()))
+        self._show_process_output(rid, "stdout", text)
 
     def _on_stderr(self, rid: int) -> None:
         p = self.processes.get(rid)
-        if not p:
+        if p is None:
             return
-        data = bytes(p.readAllStandardError()).decode(errors="replace")
-        if not data:
-            return
-        prefix = self._proc_prefix(rid)
-        for line in data.splitlines():
-            self._append_error(f"{prefix} {line}" if line else prefix)
-        # Автопереключение на вкладку «Ошибки» при traceback
-        try:
-            if self.output_tabs.count() >= 2:
-                keywords = ("traceback", "error", "exception", "fatal", "критическ")
-                lower = data.lower()
-                if any(kw in lower for kw in keywords):
-                    # Вкладка «Ошибки» — индекс 1
-                    self.output_tabs.setCurrentIndex(1)
-        except Exception:
-            pass
+        text = self._decode_process_output(rid, "stderr", bytes(p.readAllStandardError()))
+        self._show_process_output(rid, "stderr", text)
+
+    def _flush_process_output(self, rid: int) -> None:
+        p = self.processes.get(rid)
+        if p is not None:
+            self._on_stdout(rid)
+            self._on_stderr(rid)
+        for channel in ("stdout", "stderr"):
+            if (rid, channel) in self._output_decoders:
+                rest = self._decode_process_output(rid, channel, b"", final=True)
+                self._show_process_output(rid, channel, rest)
 
     def _on_finished(self, rid: int, exit_code: int, exit_status: QProcess.ExitStatus) -> None:
+        self._flush_process_output(rid)
         was_stopped = rid in self._manually_stopped
         self._manually_stopped.discard(rid)
 
