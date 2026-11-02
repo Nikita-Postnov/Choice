@@ -778,6 +778,9 @@ class Settings:
     per_script_watchdog: dict[str, bool] | None = None
     recent_runs: list[dict] | None = None
     github_scripts: dict[str, dict[str, str]] | None = None
+    launch_profiles: dict[str, list[str]] | None = None
+    process_health: dict[str, dict] | None = None
+    resume_after_update: list[str] | None = None
     editor_command: str = ""
     env_text: str = ""
     window_geometry_b64: str = ""
@@ -831,6 +834,9 @@ class Settings:
             "per_script_watchdog": self.per_script_watchdog or {},
             "recent_runs": self.recent_runs or [],
             "github_scripts": self.github_scripts or {},
+            "launch_profiles": self.launch_profiles or {},
+            "process_health": self.process_health or {},
+            "resume_after_update": self.resume_after_update or [],
             "editor_command": self.editor_command,
             "env_text": self.env_text,
             "window_geometry_b64": self.window_geometry_b64,
@@ -1846,6 +1852,15 @@ class FriendlyLauncher(QMainWindow):
         if scripts:
             self._tray_hide_window()
         self._run_autostart_scripts()
+        pending = [p for p in (self.settings.resume_after_update or [])
+                   if isinstance(p, str) and p.strip() and Path(p).is_file()]
+        self.settings.resume_after_update = []
+        if pending:
+            self._save_settings()
+            for index, script in enumerate(dict.fromkeys(pending)):
+                if script not in (self.settings.autostart_scripts or []):
+                    QTimer.singleShot(800 + index * 400,
+                        lambda name=script: self._start_script_direct(name, clear_output=False))
 
     # ------------------------------------------------------------
     # Горячие клавиши (внутри окна)
@@ -2415,7 +2430,105 @@ class FriendlyLauncher(QMainWindow):
         github_bar.addAction(self.action_configure_editor)
         github_bar.addAction(self.action_clear_output)
         github_bar.addAction(self.action_save_log)
+        github_bar.addSeparator()
+        profile_btn = QToolButton(self)
+        profile_btn.setText("Профили")
+        profile_btn.setPopupMode(QToolButton.InstantPopup)
+        profile_btn.setToolTip("Сохранить, запустить или удалить профиль приложений")
+        profile_menu = QMenu(profile_btn)
+        profile_menu.aboutToShow.connect(self._populate_profiles_menu)
+        profile_btn.setMenu(profile_menu)
+        self.profiles_menu = profile_menu
+        github_bar.addWidget(profile_btn)
+        diag_btn = QToolButton(self)
+        diag_btn.setText("Диагностика")
+        diag_btn.setToolTip("Состояние выбранного приложения и история сбоев")
+        diag_btn.clicked.connect(self._show_script_diagnostics)
+        github_bar.addWidget(diag_btn)
 
+
+    def _populate_profiles_menu(self) -> None:
+        self.profiles_menu.clear()
+        self.profiles_menu.addAction("Сохранить работающие приложения как профиль…",
+                                     self._save_running_profile)
+        self.profiles_menu.addSeparator()
+        profiles = self.settings.launch_profiles or {}
+        if not profiles:
+            empty = self.profiles_menu.addAction("Профилей пока нет")
+            empty.setEnabled(False)
+            return
+        for name in sorted(profiles):
+            menu = self.profiles_menu.addMenu(name)
+            menu.addAction("Запустить профиль", lambda n=name: self._activate_profile(n))
+            menu.addAction("Удалить профиль", lambda n=name: self._remove_profile(n))
+
+    def _save_running_profile(self) -> None:
+        paths = [
+            info.get("script") for rid, info in self.proc_info.items()
+            if rid in self.processes and self.processes[rid].state() != QProcess.NotRunning
+            and isinstance(info.get("script"), str)
+        ]
+        paths = list(dict.fromkeys(paths))
+        if not paths:
+            QMessageBox.information(self, "Профили", "Нет запущенных приложений для сохранения.")
+            return
+        name, ok = QInputDialog.getText(self, "Новый профиль", "Название профиля:")
+        name = (name or "").strip()[:60]
+        if not ok or not name:
+            return
+        profiles = self.settings.launch_profiles or {}
+        if name in profiles and QMessageBox.question(
+                self, "Профили", "Заменить существующий профиль?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        profiles[name] = paths
+        self.settings.launch_profiles = profiles
+        self._save_settings()
+        self.statusBar().showMessage(f"Профиль «{name}» сохранён: {len(paths)} приложений", 5000)
+
+    def _remove_profile(self, name: str) -> None:
+        if QMessageBox.question(self, "Профили", f"Удалить профиль «{name}»?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        (self.settings.launch_profiles or {}).pop(name, None)
+        self._save_settings()
+
+    def _activate_profile(self, name: str) -> None:
+        scripts = (self.settings.launch_profiles or {}).get(name, [])
+        if not isinstance(scripts, list):
+            return
+        missing = [p for p in scripts if not isinstance(p, str) or not Path(p).is_file()]
+        if missing:
+            QMessageBox.warning(self, "Профили",
+                "Некоторые файлы профиля не найдены:\n" + "\n".join(map(str, missing[:8])))
+            return
+        for index, script in enumerate(dict.fromkeys(scripts)):
+            if not self._is_same_script_running(script):
+                QTimer.singleShot(index * 350,
+                    lambda path=script: self._start_script_direct(path, clear_output=False))
+        self.statusBar().showMessage("Запуск профиля: " + name, 5000)
+
+    def _show_script_diagnostics(self) -> None:
+        script = self._current_script_path()
+        if not script:
+            QMessageBox.information(self, "Диагностика", "Сначала выбери приложение.")
+            return
+        health = (self.settings.process_health or {}).get(script, {})
+        running = self._run_ids_for_script(script)
+        lines = [
+            "Файл: " + script,
+            "Состояние: " + ("работает" if running else "остановлено"),
+            "Запусков: " + str(health.get("starts", 0)),
+            "Сбоев: " + str(health.get("crashes", 0)),
+            "Последний выход: " + str(health.get("last_exit", "неизвестен")),
+            "Последний код: " + str(health.get("last_code", "—")),
+            "Watchdog: " + ("включён" if self._is_watchdog_enabled(script) else "выключен"),
+        ]
+        if running:
+            for rid in running:
+                process = self.processes.get(rid)
+                lines.append("PID: " + str(int(process.processId()) if process else 0))
+        QMessageBox.information(self, "Диагностика приложения", "\n".join(lines))
 
     def _add_visible_update_button(self) -> None:
         self.choice_update_indicator = QLabel(self)
@@ -3516,6 +3629,10 @@ class FriendlyLauncher(QMainWindow):
         self.processes[rid] = p
         self.proc_start_time[rid] = time.time()
         self.proc_info[rid] = {"script": script, "py": py, "args": args, "workdir": workdir}
+        health = self.settings.process_health or {}
+        entry = health.setdefault(script, {})
+        entry["starts"] = int(entry.get("starts", 0)) + 1
+        self.settings.process_health = health
 
         item = QListWidgetItem(Path(script).name)
         item.setData(Qt.UserRole, rid)
@@ -3802,6 +3919,12 @@ class FriendlyLauncher(QMainWindow):
             QMessageBox.warning(self, "Обновление Choice",
                                 "Не удалось запустить помощник обновления: " + str(exc))
             return
+        self.settings.resume_after_update = [
+            info.get("script", "") for rid, info in self.proc_info.items()
+            if rid in self.processes and self.processes[rid].state() != QProcess.NotRunning
+            and info.get("script")
+        ]
+        self._save_settings()
         self._append_output("> Choice: обновление подготовлено, закрываю лаунчер")
         self._tray_quit()
 
@@ -4288,6 +4411,10 @@ class FriendlyLauncher(QMainWindow):
         self.processes[rid] = p
         self.proc_start_time[rid] = time.time()
         self.proc_info[rid] = {"script": script, "py": py, "args": args, "workdir": workdir}
+        health = self.settings.process_health or {}
+        entry = health.setdefault(script, {})
+        entry["starts"] = int(entry.get("starts", 0)) + 1
+        self.settings.process_health = health
 
         item = QListWidgetItem(Path(script).name)
         item.setData(Qt.UserRole, rid)
@@ -4525,6 +4652,15 @@ class FriendlyLauncher(QMainWindow):
         dn = self._display_no_for_rid(rid)
         script = (self.proc_info.get(rid, {}).get("script") or "").strip()
         script_name = Path(script).name if script else "process"
+        if script:
+            health = self.settings.process_health or {}
+            entry = health.setdefault(script, {})
+            entry["last_code"] = exit_code
+            entry["last_exit"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            if not was_stopped and (exit_code != 0 or exit_status != QProcess.NormalExit):
+                entry["crashes"] = int(entry.get("crashes", 0)) + 1
+            self.settings.process_health = health
+            self._save_debounce.start(350)
 
         self._append_output(f"\n[#{dn}] Finished ({script_name}): exit_code={exit_code}, status={status}{dur}")
         self.statusBar().showMessage(f"Завершено #{dn} ({script_name}): {status}, code={exit_code}", 5000)
