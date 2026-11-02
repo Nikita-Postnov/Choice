@@ -4857,40 +4857,61 @@ class FriendlyLauncher(QMainWindow):
             return
 
         self.settings.per_script_icon = self.settings.per_script_icon or {}
-        current = (self.settings.per_script_icon.get(script, "") or "").strip()
+        previous = (self.settings.per_script_icon.get(script, "") or "").strip()
         start_dir = (
-            str(Path(current).parent)
-            if current and Path(current).exists()
+            str(Path(previous).parent)
+            if previous and Path(previous).exists()
             else str(Path(script).resolve().parent)
         )
-
         path, _ = QFileDialog.getOpenFileName(
             self, "Выбери иконку для скрипта", start_dir,
-            "Иконки (*.ico *.exe *.dll);;Все файлы (*)",
+            "Изображения и иконки (*.ico *.png *.jpg *.jpeg *.bmp *.gif *.webp *.svg);;"
+            "Иконки программ (*.exe *.dll);;Все файлы (*)",
         )
         if not path:
             return
-        p = Path(path)
-        if not p.exists():
-            QMessageBox.warning(self, "Иконка", f"Файл не найден: {path}")
+        try:
+            saved_icon = choice_save_custom_icon(script, path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Иконка", "Не удалось установить иконку:\n" + str(exc))
             return
-        self.settings.per_script_icon[script] = str(p)
-        self._save_settings()
-        self.statusBar().showMessage(f"Иконка сохранена: {p}", 4000)
+
+        self.settings.per_script_icon[script] = str(saved_icon)
+        try:
+            self._save_settings()
+            if ((Settings.load(config_file()).per_script_icon or {}).get(script) or "") != str(saved_icon):
+                raise OSError("Настройки Choice не сохранили путь к иконке.")
+        except Exception as exc:
+            if previous:
+                self.settings.per_script_icon[script] = previous
+            else:
+                self.settings.per_script_icon.pop(script, None)
+            QMessageBox.warning(self, "Иконка", "Не удалось сохранить настройку:\n" + str(exc))
+            return
+        self._refresh_home_cards(force=True)
+        self.statusBar().showMessage(f"Иконка установлена: {Path(path).name}", 4000)
 
     def _clear_icon_for_current_script(self) -> None:
         script = (self._current_script_path() or "").strip()
         if not script:
             QMessageBox.information(self, "Иконка", "Скрипт не выбран.")
             return
-        m = self.settings.per_script_icon or {}
-        if script in m:
-            m.pop(script, None)
-            self.settings.per_script_icon = m
-            self._save_settings()
-            self.statusBar().showMessage("Иконка для скрипта сброшена", 3000)
-        else:
+        mapping = self.settings.per_script_icon or {}
+        if script not in mapping:
             self.statusBar().showMessage("Иконка для скрипта не задана", 2500)
+            return
+        previous = mapping.pop(script)
+        self.settings.per_script_icon = mapping
+        try:
+            self._save_settings()
+            if script in (Settings.load(config_file()).per_script_icon or {}):
+                raise OSError("Не удалось сохранить сброс иконки.")
+        except Exception as exc:
+            mapping[script] = previous
+            QMessageBox.warning(self, "Иконка", "Не удалось сбросить иконку:\n" + str(exc))
+            return
+        self._refresh_home_cards(force=True)
+        self.statusBar().showMessage("Иконка для скрипта сброшена", 3000)
 
     def _icon_for_script(self, script: str) -> Optional[str]:
         script = (script or "").strip()
