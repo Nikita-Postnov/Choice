@@ -509,8 +509,6 @@ def program_for_script(script: str, py: str) -> str:
 
 def choice_is_informational_stderr(line: str) -> bool:
     """Python logging по умолчанию пишет INFO/DEBUG в stderr: это не ошибки."""
-    if re.match(r"^\s*(?:Traceback\b|.*(?:\bException\b|\bError\b):)", line, re.IGNORECASE):
-        return False
     return bool(re.match(
         r"^\s*(?:(?:\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[,.]\d+)?\s+)"
         r"|(?:\[[^\]]+\]\s+))?(?:DEBUG|INFO|NOTSET)\b",
