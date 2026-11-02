@@ -1068,6 +1068,132 @@ def choice_fetch_github_bundle(config: dict, token: str, script: str,
     return files
 
 
+def choice_git_blob_sha(payload: bytes) -> str:
+    return hashlib.sha1(
+        b"blob " + str(len(payload)).encode("ascii") + b"\0" + payload
+    ).hexdigest()
+
+
+def choice_fetch_github_bundle_incremental(config: dict, token: str, script: str,
+                                           progress=None, stats=None) -> dict[str, bytes]:
+    """Читаем SHA файлов с GitHub и скачиваем только отличающиеся от локальных."""
+    import re
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    root = choice_bundle_root(config, script)
+    if root is None:
+        raise ValueError("Для скрипта не настроено пакетное обновление")
+    local_root = Path(script).resolve().parent
+    main = Path(script).name
+    main_remote = config["path"]
+    main_parent = main_remote.rsplit("/", 1)[0]
+    if progress:
+        progress(0, 0, "Получаю SHA файлов с GitHub…")
+
+    main_entry = next(
+        (entry for entry in choice_github_directory(config, token, main_parent)
+         if entry.get("path") == main_remote and entry.get("type") == "file"),
+        None)
+    if main_entry is None:
+        raise FileNotFoundError("Основной файл заметок отсутствует на GitHub")
+
+    found = {}
+    sizes = {}
+    pending = [root]
+
+    def remember(label: str, entry: dict) -> None:
+        sha = entry.get("sha")
+        try:
+            size = int(entry.get("size", -1))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("GitHub вернул неверный размер файла: " + label) from exc
+        if (label in found or not isinstance(sha, str)
+                or not re.fullmatch(r"[0-9a-f]{40}", sha)
+                or size < 0 or size > CHOICE_BUNDLE_MAX_FILE):
+            raise ValueError("Некорректные сведения о файле GitHub: " + label)
+        found[label] = sha
+        sizes[label] = size
+
+    remember(main, main_entry)
+    while pending:
+        directory = pending.pop()
+        if directory != root and not directory.startswith(root + "/"):
+            raise ValueError("Выход за пределы каталога приложения")
+        if directory.count("/") - root.count("/") > 5:
+            raise ValueError("Слишком глубокая структура пакета")
+        if progress:
+            progress(0, 0, "Проверяю каталог " + directory + "…")
+        for entry in choice_github_directory(config, token, directory):
+            remote = entry.get("path")
+            if not isinstance(remote, str) or not remote.startswith(root + "/"):
+                raise ValueError("GitHub вернул путь за пределами пакета")
+            relative = "noteapp/" + remote[len(root) + 1:]
+            if entry.get("type") == "dir":
+                choice_bundle_relative_path(relative + "/__init__.py")
+                pending.append(remote)
+            elif entry.get("type") == "file":
+                key = choice_bundle_relative_path(relative).as_posix()
+                remember(key, entry)
+            else:
+                raise ValueError("Неподдерживаемый тип файла внутри приложения")
+            if len(found) + len(pending) > CHOICE_BUNDLE_MAX_FILES:
+                raise ValueError("Слишком много файлов в пакете")
+
+    for required in ("noteapp/__init__.py", "noteapp/app/__init__.py"):
+        if required not in found:
+            raise ValueError("Неполный пакет заметок на GitHub: " + required)
+    if sum(sizes.values()) > CHOICE_BUNDLE_MAX_TOTAL:
+        raise ValueError("Размер пакета превышает безопасный лимит")
+
+    files = {}
+    download = {}
+    for label, sha in found.items():
+        relative = Path(main) if label == main else choice_bundle_relative_path(label)
+        target = local_root / relative
+        if (target.is_symlink() or
+                any(parent.is_symlink() for parent in target.parents
+                    if parent != local_root and local_root in parent.parents)):
+            raise ValueError("Символическая ссылка в локальном пакете: " + label)
+        local = target.read_bytes() if target.is_file() else None
+        if (local is not None and len(local) == sizes[label]
+                and choice_git_blob_sha(local) == sha):
+            files[label] = local
+        else:
+            download[label] = sha
+
+    if stats is not None:
+        stats.update({"checked": len(found), "downloaded": len(download)})
+    if progress:
+        progress(0, len(download),
+                 f"Проверено файлов: {len(found)}; требуется скачать: {len(download)}")
+
+    total_bytes = sum(map(len, files.values()))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = {pool.submit(choice_github_blob, config, token, sha): label
+                for label, sha in download.items()}
+        for completed, future in enumerate(as_completed(jobs), 1):
+            payload = future.result()
+            label = jobs[future]
+            if len(payload) != sizes[label]:
+                raise ValueError("Размер полученного файла не совпадает: " + label)
+            total_bytes += len(payload)
+            if total_bytes > CHOICE_BUNDLE_MAX_TOTAL:
+                raise ValueError("Размер пакета превышает безопасный лимит")
+            files[label] = payload
+            if progress:
+                progress(completed, len(download), "Загружен " + label)
+
+    if progress:
+        if download:
+            progress(len(download), len(download), "Проверяю синтаксис пакета…")
+        else:
+            progress(0, 0, f"Все {len(found)} файлов актуальны — скачивание не требуется")
+    for label, payload in files.items():
+        if label.endswith((".py", ".pyw")):
+            compile(payload.decode("utf-8-sig"), label, "exec", dont_inherit=True)
+    return files
+
+
 def choice_install_github_bundle(script: str, files: dict[str, bytes], *,
                                  replace=None) -> tuple[Path | None, int]:
     """Резервируем все изменяемые файлы и откатываем ВСЁ при ошибке замены."""
@@ -3665,6 +3791,21 @@ class FriendlyLauncher(QMainWindow):
     def _github_worker(self, operation, script, config, token):
         try:
             local_path = Path(script)
+            if operation == "pull" and choice_bundle_root(config, script):
+                stats = {}
+                bundle = choice_fetch_github_bundle_incremental(
+                    config, token, script,
+                    progress=lambda done, total, label: self._github_signal.progress.emit(done, total, label),
+                    stats=stats)
+                unchanged = all(
+                    (local_path.parent / relative).is_file()
+                    and (local_path.parent / relative).read_bytes() == content
+                    for relative, content in bundle.items())
+                self._github_signal.finished.emit({
+                    "operation": "pull", "script": script, "remote": config,
+                    "data": bundle[local_path.name], "bundle": bundle,
+                    "unchanged": unchanged, "stats": stats}, None)
+                return
             self._github_signal.progress.emit(0, 0, "Получаю " + config["path"] + "…")
             remote = github_api_script(config, token)
             self._github_signal.progress.emit(1, 1, "Загружен " + Path(config["path"]).name)
@@ -3718,8 +3859,12 @@ class FriendlyLauncher(QMainWindow):
             return
         script = result["script"]
         if result["unchanged"] if "unchanged" in result else False:
-            self._append_output("> GitHub: изменений нет — " + Path(script).name)
-            self.statusBar().showMessage("GitHub: файл уже актуален", 5000)
+            stats = result.get("stats") or {}
+            checked = stats.get("checked", 0)
+            message = (f"GitHub: проверено {checked} файлов, новых загрузок нет"
+                       if checked else "GitHub: файл уже актуален")
+            self._append_output("> " + message)
+            self.statusBar().showMessage(message, 7000)
             return
         if result["operation"] == "pull":
             bundle = result.get("bundle")
