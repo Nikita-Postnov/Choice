@@ -9,10 +9,11 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QPoint, QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QTabWidget
+from PySide6.QtTest import QTest
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,6 +91,37 @@ class ManualChoiceCardsTests(unittest.TestCase):
         self.assertEqual(self.window.cards_home._paths, [])
         saved = json.loads(self.config.read_text(encoding="utf-8"))
         self.assertEqual(saved["home_cards"], [])
+
+    def test_clicking_empty_home_area_clears_card_selection_and_toolbar(self):
+        self.window._pin_home_card(str(self.script))
+        self.window._pin_home_card(str(self.other))
+        home = self.window.cards_home
+        self.window.show()
+        QApplication.processEvents()
+        home.select_card(str(self.script))
+        self.assertEqual(home.selected_path, str(self.script))
+        self.assertIn(self.script.name, self.window.selected_script_indicator.text())
+        content = home.content
+        blank = QPoint(content.width() - 3, content.height() - 3)
+        self.assertIsNone(content.childAt(blank), "Need an actually empty grid point")
+        QTest.mouseClick(content, Qt.MouseButton.LeftButton, pos=blank)
+        QApplication.processEvents()
+        self.assertEqual(home.selected_path, "")
+        self.assertEqual(self.window.selected_script_indicator.text(), "Скрипт не выбран")
+        self.assertTrue(self.script.is_file())
+        self.assertEqual(len(home._paths), 2)
+
+    def test_clicking_card_keeps_it_selected_and_does_not_clear(self):
+        self.window._pin_home_card(str(self.script))
+        self.window._pin_home_card(str(self.other))
+        home = self.window.cards_home
+        self.window.show()
+        QApplication.processEvents()
+        tile = home._tiles[str(self.other)]
+        QTest.mouseClick(tile, Qt.MouseButton.LeftButton, pos=QPoint(8, 8))
+        QApplication.processEvents()
+        self.assertEqual(home.selected_path, str(self.other))
+        self.assertIn(self.other.name, self.window.selected_script_indicator.text())
 
     def test_running_state_and_existing_icon_are_displayed(self):
         self.window._pin_home_card(str(self.script))
