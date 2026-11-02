@@ -121,6 +121,10 @@ class GitHubCardUITests(unittest.TestCase):
         self.unknown = self.root / "custom.py"
         self.unknown.write_text("pass", encoding="utf-8")
         self.home = self.window.cards_home
+        self.window._startup_deferred()
+        self.window.show()
+        QApplication.processEvents()
+        self.window.settings.home_cards = [str(self.script), str(self.unknown)]
         self.home.set_cards([str(self.script), str(self.unknown)], set(), {})
         QApplication.processEvents()
 
