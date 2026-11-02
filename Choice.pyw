@@ -36,6 +36,8 @@ import struct
 import subprocess
 import sys
 import time
+import uuid
+import zipfile
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -145,6 +147,221 @@ CHOICE_UPDATE_SOURCE = {
 CHOICE_UPDATE_CHECK_INTERVAL_MS = 2 * 60 * 1000
 CHOICE_CARD_CHECK_INTERVAL_MS = 5 * 60 * 1000
 CHOICE_UPDATE_FOCUS_MIN_SECONDS = 30
+
+def control_dir(root: Path) -> Path:
+    return Path(root) / "Data" / "Choice" / "control"
+
+
+def heartbeat_file(root: Path, script: str) -> Path:
+    identity = os.path.normcase(os.path.abspath(script)).encode("utf-8", errors="surrogatepass")
+    return control_dir(root) / "health" / (hashlib.sha256(identity).hexdigest()[:24] + ".json")
+
+
+def atomic_json(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+    try:
+        temporary.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def health_status(path: Path, *, key: str, started: float, now: float | None = None) -> tuple[str, str]:
+    now = time.time() if now is None else now
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return ("ожидание", "От приложения пока нет диагностического сигнала") if now - started < 15 else ("ошибка", "Диагностический сигнал не поступает")
+    if not isinstance(data, dict) or data.get("key") != key:
+        return ("ожидание", "Ожидание сигнала от текущего экземпляра") if now - started < 15 else ("ошибка", "Нет сигнала текущего экземпляра")
+    timestamp = data.get("ts")
+    if not isinstance(timestamp, (int, float)) or timestamp > now + 3 or timestamp < started - 3:
+        return ("ошибка", "Некорректное время диагностического сигнала")
+    if now - timestamp > 9:
+        return ("ошибка", "Диагностический сигнал устарел")
+    if data.get("ok") is not True:
+        return ("ошибка", str(data.get("detail") or "Основные компоненты не отвечают")[:200])
+    return "исправен", str(data.get("detail") or "Основные компоненты отвечают")[:200]
+
+
+def supported_probe(script: str) -> bool:
+    return Path(script).stem.casefold().startswith("punto_like_work_safe")
+
+
+def app_aliases(name: str) -> set[str]:
+    name = Path(name).stem.casefold().replace("_", " ").replace("-", " ").strip()
+    result = {name, re.sub(r"\s+", " ", name)}
+    if "punto" in name:
+        result.update(("punto", "пунто", "punto like", "пунто лайк"))
+    if "nicholas" in name or "никол" in name:
+        result.update(("nicholas", "николас", "ник"))
+    return result
+
+
+def resolve_script(target: str, entries: list[dict]) -> tuple[str | None, str]:
+    target = re.sub(r"\s+", " ", str(target or "").casefold().strip(" .!?")).strip()
+    if not target:
+        return None, "Название приложения не указано"
+    matches = []
+    for entry in entries:
+        path = str(entry.get("path") or "")
+        name = str(entry.get("name") or Path(path).stem)
+        aliases = app_aliases(name) | app_aliases(path)
+        if target in aliases or target == name.casefold() or target == Path(path).name.casefold():
+            if path not in matches:
+                matches.append(path)
+    if len(matches) == 1:
+        return matches[0], ""
+    if not matches:
+        return None, "Приложение не найдено в Choice. Уточни название."
+    return None, "Найдено несколько приложений с таким названием. Уточни название."
+
+
+def send_request(root: Path, action: str, target: str = "") -> str:
+    if action not in ("status", "start", "stop", "restart"):
+        raise ValueError("Недопустимая команда")
+    request_id = uuid.uuid4().hex
+    atomic_json(control_dir(root) / "inbox" / (request_id + ".json"), {
+        "id": request_id, "ts": time.time(), "action": action, "target": target[:180],
+    })
+    return request_id
+
+
+def read_reply(root: Path, request_id: str, *, remove: bool = True) -> dict | None:
+    if not re.fullmatch(r"[a-f0-9]{32}", request_id):
+        return None
+    path = control_dir(root) / "outbox" / (request_id + ".json")
+    try:
+        answer = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return None
+    if remove:
+        path.unlink(missing_ok=True)
+    return answer if isinstance(answer, dict) else None
+
+
+def receive_requests(root: Path, handler, *, limit: int = 12) -> int:
+    base = control_dir(root)
+    inbox = base / "inbox"
+    if not inbox.is_dir():
+        return 0
+    handled = 0
+    for path in sorted(inbox.glob("*.json"))[:limit]:
+        if not re.fullmatch(r"[a-f0-9]{32}\.json", path.name):
+            continue
+        try:
+            if path.stat().st_size > 8192:
+                path.unlink(missing_ok=True)
+                continue
+            request = json.loads(path.read_text(encoding="utf-8"))
+            path.unlink(missing_ok=True)
+            if not isinstance(request, dict) or request.get("id") != path.stem:
+                continue
+            if request.get("action") not in ("status", "start", "stop", "restart"):
+                response = {"ok": False, "message": "Недопустимая команда"}
+            elif not isinstance(request.get("ts"), (int, float)) or abs(time.time() - request["ts"]) > 60:
+                response = {"ok": False, "message": "Команда устарела"}
+            elif not isinstance(request.get("target", ""), str) or len(request.get("target", "")) > 180:
+                response = {"ok": False, "message": "Недопустимое название"}
+            else:
+                try:
+                    response = handler(request["action"], request.get("target", ""))
+                except Exception:
+                    response = {"ok": False, "message": "Ошибка обработки команды Choice"}
+            atomic_json(base / "outbox" / path.name, response)
+            handled += 1
+        except (OSError, ValueError, UnicodeError):
+            path.unlink(missing_ok=True)
+            continue
+    for folder in (base / "outbox",):
+        if folder.is_dir():
+            now = time.time()
+            for old in list(folder.glob("*.json"))[:80]:
+                try:
+                    if now - old.stat().st_mtime > 3600:
+                        old.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    return handled
+
+
+def choice_export_bundle(destination: Path) -> int:
+    root = app_folder()
+    current = config_file()
+    data = json.loads(current.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Файл настроек повреждён")
+    icons = []
+    for icon in (data.get("per_script_icon") or {}).values():
+        if not isinstance(icon, str):
+            continue
+        source = Path(from_portable(icon)).resolve(strict=False)
+        try:
+            rel = source.relative_to(root.resolve(strict=False))
+        except ValueError:
+            continue
+        if source.is_file() and not source.is_symlink() and source.suffix.casefold() in (".ico", ".png", ".jpg", ".jpeg", ".webp"):
+            icons.append(rel)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staged = destination.with_name(destination.name + ".tmp")
+    try:
+        with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("launcher_config.json", json.dumps(data, ensure_ascii=False, indent=2))
+            for rel in sorted(set(icons)):
+                archive.write(root / rel, "assets/" + rel.as_posix())
+        os.replace(staged, destination)
+    finally:
+        staged.unlink(missing_ok=True)
+    return len(set(icons))
+
+
+def choice_import_bundle(source: Path) -> int:
+    root = app_folder().resolve(strict=False)
+    with zipfile.ZipFile(source) as archive:
+        files = archive.infolist()
+        if len(files) > 200 or sum(info.file_size for info in files) > 30_000_000:
+            raise ValueError("Архив превышает допустимый размер")
+        if "launcher_config.json" not in archive.namelist():
+            raise ValueError("В архиве отсутствует launcher_config.json")
+        cfg = archive.read("launcher_config.json")
+        data = json.loads(cfg.decode("utf-8"))
+        if len(cfg) > 2_000_000 or not isinstance(data, dict):
+            raise ValueError("Некорректный файл настроек")
+        assets = []
+        for item in files:
+            if item.is_dir() or item.filename == "launcher_config.json":
+                continue
+            if not item.filename.startswith("assets/"):
+                raise ValueError("Посторонний файл в архиве")
+            relative = Path(item.filename[len("assets/"):])
+            if (relative.is_absolute() or ".." in relative.parts
+                    or relative.suffix.casefold() not in (".ico", ".png", ".jpg", ".jpeg", ".webp")
+                    or item.external_attr >> 16 & 0o170000 == 0o120000):
+                raise ValueError("Некорректный путь в архиве")
+            target = (root / relative).resolve(strict=False)
+            if not target.is_relative_to(root) or target.is_symlink():
+                raise ValueError("Файл выходит за пределы Launcher")
+            assets.append((item, target))
+        for info, target in assets:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            stage = target.with_name(target.name + ".choice-import.tmp")
+            try:
+                stage.write_bytes(archive.read(info))
+                os.replace(stage, target)
+            finally:
+                stage.unlink(missing_ok=True)
+    current = config_file()
+    current.parent.mkdir(parents=True, exist_ok=True)
+    if current.exists():
+        shutil.copy2(current, current.with_name("launcher_config.before_choice_import.json"))
+    temp = current.with_name(current.name + ".choice-import.tmp")
+    try:
+        temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(temp, current)
+    finally:
+        temp.unlink(missing_ok=True)
+    return len(assets)
 
 
 # ============================================================
@@ -2057,6 +2274,13 @@ class FriendlyLauncher(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setAcceptDrops(True)
+        pending_bundle = config_file().with_name("choice_import_pending.zip")
+        if pending_bundle.is_file():
+            try:
+                choice_import_bundle(pending_bundle)
+                pending_bundle.unlink(missing_ok=True)
+            except (OSError, ValueError, TypeError, zipfile.BadZipFile):
+                pass
         self.settings = Settings.load(config_file())
         self.processes = {}
         self.proc_start_time = {}
@@ -2067,6 +2291,9 @@ class FriendlyLauncher(QMainWindow):
         self._manually_stopped = set()
         self._pending_restarts = {}
         self._watchdog_failures = {}
+        self._choice_probe_failures = {}
+        self._choice_probe_restarts = {}
+        self._choice_probe_last = {}
         self._psutil_procs = {}
         self._output_decoders = {}
         self._stderr_line_buffers = {}
@@ -2137,6 +2364,10 @@ class FriendlyLauncher(QMainWindow):
         self.setStatusBar(QStatusBar(self))
         self._add_visible_update_button()
         self._init_tray()
+        self._choice_service_timer = QTimer(self)
+        self._choice_service_timer.setInterval(1800)
+        self._choice_service_timer.timeout.connect(self._choice_service_tick)
+        self._choice_service_timer.start()
         QTimer.singleShot(0, self._startup_deferred)
         QTimer.singleShot(1000, self._choice_update_check)
         QTimer.singleShot(1500, self._check_card_github_statuses)
@@ -2761,6 +2992,13 @@ class FriendlyLauncher(QMainWindow):
         self.action_check_env = QAction("Проверить окружение", self)
         self.action_check_env.setShortcut(QKeySequence("Ctrl+D"))
         self.action_check_env.triggered.connect(self._run_system_checks)
+        self.action_health_report = QAction("Проверить фактическую работоспособность", self)
+        self.action_health_report.triggered.connect(self._choice_health_report)
+        self.action_portable_export = QAction("Экспортировать настройки Choice…", self)
+        self.action_portable_export.triggered.connect(self._choice_export)
+        self.action_portable_import = QAction("Импортировать настройки Choice…", self)
+        self.action_portable_import.triggered.connect(self._choice_import)
+
 
         self.action_open_in_editor = QAction("Открыть в редакторе", self)
         self.action_open_in_editor.setShortcut(QKeySequence("Ctrl+Shift+O"))
@@ -2811,6 +3049,9 @@ class FriendlyLauncher(QMainWindow):
         github_bar.addSeparator()
         github_bar.addAction(self.action_open_folder)
         github_bar.addAction(self.action_open_config)
+        github_bar.addAction(self.action_health_report)
+        github_bar.addAction(self.action_portable_export)
+        github_bar.addAction(self.action_portable_import)
         github_bar.addAction(self.action_configure_editor)
         github_bar.addAction(self.action_clear_output)
         github_bar.addAction(self.action_save_log)
@@ -2909,6 +3150,142 @@ class FriendlyLauncher(QMainWindow):
                 QTimer.singleShot(delay + index * 350,
                     lambda path=script: self._start_script_direct(path, clear_output=False))
         self.statusBar().showMessage("Запуск профиля: " + name, 5000)
+
+    def _choice_entries(self) -> list[dict]:
+        known = {}
+        for path in [*(self.settings.home_cards or []),
+                     *(self.settings.autostart_scripts or []),
+                     *(self.settings.favorites or [])]:
+            if isinstance(path, str) and path:
+                known.setdefault(path, Path(path).stem)
+        for path in self.all_scripts:
+            known.setdefault(str(path), path.stem)
+        result = []
+        for script, name in known.items():
+            active = self._run_ids_for_script(script)
+            state, detail = "остановлен", "Не запущен через Choice"
+            if active:
+                state, detail = "запущен", "Работа функций не подтверждена"
+                if supported_probe(script):
+                    rid = active[-1]
+                    key = str(self.proc_info.get(rid, {}).get("health_key") or "")
+                    if key:
+                        state, detail = health_status(
+                            heartbeat_file(app_folder(), script), key=key,
+                            started=self.proc_start_time.get(rid, time.time()))
+            result.append({"path": script, "name": name, "running": bool(active),
+                           "state": state, "detail": detail})
+        return result
+
+    def _choice_local_command(self, action: str, target: str) -> dict:
+        entries = self._choice_entries()
+        if action == "status" and not target.strip():
+            active = [f"{x['name']}: {x['state']}" for x in entries if x["running"]]
+            errors = [f"{x['name']}: {x['detail']}" for x in entries if x["state"] == "ошибка"]
+            message = "Запущены: " + (", ".join(active[:12]) or "нет")
+            if errors:
+                message += "; проблемы: " + "; ".join(errors[:6])
+            return {"ok": True, "message": message}
+        script, error = resolve_script(target, entries)
+        if not script:
+            return {"ok": False, "message": error}
+        entry = next(x for x in entries if x["path"] == script)
+        if action == "status":
+            return {"ok": True, "message": f"{entry['name']}: {entry['state']}. {entry['detail']}"}
+        if not Path(script).is_file():
+            return {"ok": False, "message": "Файл не найден"}
+        ids = self._run_ids_for_script(script)
+        if action == "start":
+            if not ids:
+                self._start_script_direct(script, clear_output=False)
+            return {"ok": True, "message": f"{entry['name']}: запуск запрошен" if not ids else "Уже работает"}
+        if action == "stop":
+            if ids:
+                self._stop_run_ids(ids)
+            return {"ok": True, "message": f"{entry['name']}: остановка запрошена" if ids else "Уже остановлен"}
+        if action == "restart":
+            if ids:
+                self._pending_restarts[ids[-1]] = script
+                self._stop_run_ids(ids)
+            else:
+                self._start_script_direct(script, clear_output=False)
+            return {"ok": True, "message": f"{entry['name']}: перезапуск запрошен"}
+        return {"ok": False, "message": "Неизвестная команда"}
+
+    def _choice_service_tick(self) -> None:
+        try:
+            entries = self._choice_entries()
+            for entry in entries:
+                script = entry["path"]
+                if not entry["running"] or not supported_probe(script):
+                    self._choice_probe_failures.pop(script, None)
+                    continue
+                state = entry["state"]
+                if state == "ошибка" and self._choice_probe_last.get(script) != "ошибка":
+                    self._append_error(f"Контроль {entry['name']}: {entry['detail']}")
+                self._choice_probe_last[script] = state
+                if state != "ошибка":
+                    self._choice_probe_failures[script] = 0
+                    continue
+                bad = self._choice_probe_failures.get(script, 0) + 1
+                self._choice_probe_failures[script] = bad
+                history = [t for t in self._choice_probe_restarts.get(script, [])
+                           if time.monotonic() - t < 600]
+                self._choice_probe_restarts[script] = history
+                if bad >= 3 and len(history) < 2 and self._is_watchdog_enabled(script):
+                    self._choice_probe_restarts[script].append(time.monotonic())
+                    self._choice_probe_failures[script] = 0
+                    self._append_error(f"Контроль {entry['name']}: безопасный перезапуск Watchdog")
+                    ids = self._run_ids_for_script(script)
+                    if ids:
+                        self._pending_restarts[ids[-1]] = script
+                        self._stop_run_ids(ids)
+            atomic_json(control_dir(app_folder()) / "status.json", {
+                "ts": time.time(), "choice_pid": os.getpid(), "apps": entries})
+            receive_requests(app_folder(), self._choice_local_command)
+        except Exception as exc:
+            self._append_error("Choice Control: " + str(exc)[:160])
+
+    def _choice_health_report(self) -> None:
+        entries = self._choice_entries()
+        active = [f"{x['name']}: {x['state']} — {x['detail']}" for x in entries if x["running"]]
+        if not active:
+            active = ["Нет запущенных приложений"]
+        QMessageBox.information(self, "Работоспособность Choice", "\n".join(active))
+
+    def _choice_export(self) -> None:
+        self._save_settings()
+        target, _ = QFileDialog.getSaveFileName(
+            self, "Экспорт Choice", str(app_folder() / "Choice_backup.zip"), "ZIP (*.zip)")
+        if not target:
+            return
+        try:
+            count = choice_export_bundle(Path(target))
+            QMessageBox.information(self, "Экспорт Choice",
+                                    f"Настройки сохранены. Иконок: {count}.\n{target}")
+        except (OSError, ValueError, TypeError, zipfile.BadZipFile) as exc:
+            QMessageBox.warning(self, "Ошибка экспорта", str(exc))
+
+    def _choice_import(self) -> None:
+        source, _ = QFileDialog.getOpenFileName(
+            self, "Импорт Choice", str(app_folder()), "ZIP (*.zip)")
+        if not source:
+            return
+        if QMessageBox.question(
+                self, "Импорт Choice", "Настройки будут восстановлены при следующем запуске Choice. Продолжить?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        try:
+            stage = config_file().with_name("choice_import_pending.zip")
+            shutil.copy2(source, stage)
+            with zipfile.ZipFile(stage) as archive:
+                if "launcher_config.json" not in archive.namelist():
+                    raise ValueError("В архиве нет настроек Choice")
+            QMessageBox.information(self, "Импорт подготовлен",
+                                    "Импорт выполнится при следующем запуске Choice.\n"
+                                    "Текущие приложения и процессы не будут прерваны.")
+        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            QMessageBox.warning(self, "Ошибка импорта", str(exc))
 
     def _show_script_diagnostics(self) -> None:
         script = self._current_script_path()
@@ -4210,6 +4587,10 @@ class FriendlyLauncher(QMainWindow):
         env = QProcessEnvironment.systemEnvironment()
         env.insert("LAUNCHER_ROOT", str(app_folder()))
         env.insert("CHOICE_PID", str(os.getpid()))  # скрипт может закрыться вместе с Choice
+        health_key = uuid.uuid4().hex if supported_probe(script) else ""
+        if health_key:
+            env.insert("CHOICE_HEALTH_FILE", str(heartbeat_file(app_folder(), script)))
+            env.insert("CHOICE_HEALTH_KEY", health_key)
         if is_portable_python(py):
             apply_portable_env(env)
         if autostart:
@@ -4220,7 +4601,7 @@ class FriendlyLauncher(QMainWindow):
         self.processes[rid] = p
         self.proc_start_time[rid] = time.time()
         self.proc_info[rid] = {"script": script, "py": py, "args": args, "workdir": workdir,
-                               "output_encoding": output_encoding}
+                               "output_encoding": output_encoding, "health_key": health_key}
         health = self.settings.process_health or {}
         entry = health.setdefault(script, {})
         entry["starts"] = int(entry.get("starts", 0)) + 1
@@ -5140,6 +5521,10 @@ class FriendlyLauncher(QMainWindow):
         env = QProcessEnvironment.systemEnvironment()
         env.insert("LAUNCHER_ROOT", str(app_folder()))
         env.insert("CHOICE_PID", str(os.getpid()))  # скрипт может закрыться вместе с Choice
+        health_key = uuid.uuid4().hex if supported_probe(script) else ""
+        if health_key:
+            env.insert("CHOICE_HEALTH_FILE", str(heartbeat_file(app_folder(), script)))
+            env.insert("CHOICE_HEALTH_KEY", health_key)
         if is_portable_python(py):
             apply_portable_env(env)
         output_encoding = choice_prepare_process_output(env, self._parse_env_editor())
@@ -5148,7 +5533,7 @@ class FriendlyLauncher(QMainWindow):
         self.processes[rid] = p
         self.proc_start_time[rid] = time.time()
         self.proc_info[rid] = {"script": script, "py": py, "args": args, "workdir": workdir,
-                               "output_encoding": output_encoding}
+                               "output_encoding": output_encoding, "health_key": health_key}
         health = self.settings.process_health or {}
         entry = health.setdefault(script, {})
         entry["starts"] = int(entry.get("starts", 0)) + 1
