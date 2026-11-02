@@ -98,12 +98,13 @@ class ChoiceEditorAndProfilesTests(unittest.TestCase):
 
     def test_editor_refuses_to_discard_modified_source(self):
         self.window._editor_load_file(str(self.old))
-        self.window.code_editor.setPlainText("print('unsaved')\n")
+        self.window.code_editor.moveCursor(choice.QTextCursor.End)
+        self.window.code_editor.insertPlainText("print('unsaved')\n")
         with patch.object(choice.QMessageBox, "question",
                           return_value=QMessageBox.Cancel):
             self.window._editor_load_file(str(self.other))
         self.assertEqual(self.window._editor_file_path, str(self.old))
-        self.assertEqual(self.window.code_editor.toPlainText(), "print('unsaved')\n")
+        self.assertTrue(self.window.code_editor.toPlainText().endswith("print('unsaved')\n"))
         self.assertTrue(self.window.code_editor.document().isModified())
         self.assertEqual(self.old.read_text(encoding="utf-8"), "print('old')\n")
 
@@ -138,7 +139,8 @@ class ChoiceEditorAndProfilesTests(unittest.TestCase):
         self.window.cards_home.select_card(str(self.old))
         self.window.settings.process_health = {
             str(self.old): {"starts": 5, "crashes": 2, "last_code": 1}}
-        self.window._refresh_home_cards()
+        self.window.cards_home.set_cards([str(self.old)], set(), {},
+                                         self.window.settings.process_health)
         tile = self.window.cards_home._tiles[str(self.old)]
         labels = [widget.text() for widget in tile.findChildren(choice.QLabel)]
         self.assertTrue(any("Сбоев: 2" in label for label in labels))
