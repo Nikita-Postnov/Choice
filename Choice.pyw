@@ -1602,9 +1602,14 @@ def choice_save_custom_icon(script: str, icon_file: str | Path) -> Path:
         raise ValueError("Формат изображения не поддерживается или иконка отсутствует.")
     destination = app_folder() / DATA_DIRNAME / "choice_icons"
     destination.mkdir(parents=True, exist_ok=True)
-    name = hashlib.sha256(
-        str(Path(script).resolve(strict=False)).casefold().encode("utf-8")
-    ).hexdigest()[:20] + ".png"
+    source = Path(icon_file)
+    identity = "\0".join((
+        str(Path(script).resolve(strict=False)).casefold(),
+        str(source.resolve(strict=False)).casefold(),
+        str(source.stat().st_mtime_ns),
+        str(source.stat().st_size),
+    ))
+    name = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20] + ".png"
     target = destination / name
     temporary = destination / (name + ".tmp")
     try:
