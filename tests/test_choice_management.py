@@ -133,6 +133,42 @@ class ChoiceEditorAndProfilesTests(unittest.TestCase):
             self.window._activate_profile("Работа")
         launching.assert_called_once_with(str(self.other), clear_output=False)
 
+    def test_bulk_update_refuses_to_overwrite_running_application(self):
+        payload = {self.old.name: b"print('updated')\\n"}
+        self.window._editor_file_path = ""
+        with patch.object(self.window, "_is_same_script_running", return_value=True), \
+             patch.object(choice, "choice_install_github_bundle") as install, \
+             patch.object(choice.QMessageBox, "information") as message:
+            self.window._bulk_update_finished(
+                {"updates": [(str(self.old), payload)], "current": [], "errors": []}, None)
+        install.assert_not_called()
+        self.assertIn("Останови", message.call_args.args[2])
+
+    def test_bulk_update_installs_verified_stopped_scripts(self):
+        payload = {self.old.name: b"print('updated')\\n"}
+        self.window._editor_file_path = ""
+        with patch.object(self.window, "_is_same_script_running", return_value=False), \
+             patch.object(choice.QMessageBox, "question", return_value=QMessageBox.Yes), \
+             patch.object(choice.QMessageBox, "information"), \
+             patch.object(choice, "choice_install_github_bundle", return_value=(self.root, 1)) as install:
+            self.window._bulk_update_finished(
+                {"updates": [(str(self.old), payload)], "current": [], "errors": []}, None)
+        install.assert_called_once_with(str(self.old), payload)
+
+    def test_switch_profile_requires_confirmation_to_stop_other_programs(self):
+        self.window.settings.launch_profiles = {"Работа": [str(self.old)]}
+        self.window.proc_info = {12: {"script": str(self.other)}}
+        class Running:
+            def state(self):
+                return choice.QProcess.Running
+        self.window.processes = {12: Running()}
+        with patch.object(choice.QMessageBox, "question", return_value=QMessageBox.No), \
+             patch.object(self.window, "_stop_run_ids") as stop, \
+             patch.object(self.window, "_start_script_direct") as launch:
+            self.window._activate_profile("Работа", replace=True)
+        stop.assert_not_called()
+        launch.assert_not_called()
+
     def test_diagnostics_keep_existing_card_selection(self):
         self.window.settings.home_cards = [str(self.old)]
         self.window.settings.process_health = {
