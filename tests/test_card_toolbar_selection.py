@@ -43,10 +43,11 @@ class SelectedHomeCardsTests(unittest.TestCase):
         self.window = choice.FriendlyLauncher()
         self.addCleanup(self._close)
         self.window._startup_deferred()
+        self.window.show()
+        QApplication.processEvents()
         self.window._pin_home_card(str(self.nicholas))
         self.window._pin_home_card(str(self.screenshot))
         self.home = self.window.cards_home
-        self.window.show()
         QApplication.processEvents()
 
     def _close(self):
