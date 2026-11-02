@@ -32,6 +32,7 @@ import os
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -42,6 +43,7 @@ from typing import Optional
 
 from PySide6.QtCore import (
     Qt,
+    QFileInfo,
     QByteArray,
     QProcess,
     QProcessEnvironment,
@@ -80,6 +82,7 @@ from PySide6.QtWidgets import (
     QStyle,
     QComboBox,
     QFileDialog,
+    QFileIconProvider,
     QFormLayout,
     QGridLayout,
     QGroupBox,
@@ -1569,6 +1572,81 @@ class ChoiceGitHubSettingsDialog(QDialog):
 # ============================================================
 # Главное окно
 # ============================================================
+CHOICE_ICON_IMAGE_EXTENSIONS = frozenset({
+    ".ico", ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".svg",
+})
+CHOICE_ICON_EXECUTABLE_EXTENSIONS = frozenset({".exe", ".dll"})
+
+
+def choice_load_custom_icon(source: str | Path, size: int = 128) -> QPixmap:
+    """Читает изображения и значки EXE/DLL через системный Qt/Windows API."""
+    path = Path(source)
+    if not path.is_file():
+        return QPixmap()
+    ext = path.suffix.casefold()
+    if ext in CHOICE_ICON_IMAGE_EXTENSIONS:
+        icon = QIcon(str(path))
+    elif ext in CHOICE_ICON_EXECUTABLE_EXTENSIONS:
+        icon = QFileIconProvider().icon(QFileInfo(str(path)))
+    else:
+        return QPixmap()
+    if icon.isNull():
+        return QPixmap()
+    pixmap = icon.pixmap(size, size)
+    return pixmap if not pixmap.isNull() else QPixmap()
+
+
+def choice_windows_ico_for_png(png_file: str | Path) -> Path:
+    """Windows ICO с PNG-кадром для ярлыков; не требует Pillow/установки."""
+    source = Path(png_file)
+    data = source.read_bytes()
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Для ярлыка нужен корректный PNG-файл.")
+    image = QPixmap(str(source))
+    if image.isNull() or not (1 <= image.width() <= 256 and 1 <= image.height() <= 256):
+        raise ValueError("Неверный размер PNG для значка Windows.")
+    ico = source.with_suffix(".ico")
+    tmp = ico.with_suffix(".ico.tmp")
+    header = struct.pack("<HHH", 0, 1, 1)
+    entry = struct.pack(
+        "<BBBBHHII", image.width() % 256, image.height() % 256,
+        0, 0, 1, 32, len(data), 22,
+    )
+    try:
+        tmp.write_bytes(header + entry + data)
+        os.replace(tmp, ico)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return ico
+
+
+def choice_save_custom_icon(script: str, icon_file: str | Path) -> Path:
+    """Хранит копию PNG внутри Data, обеспечивая переносимость папки Choice."""
+    image = choice_load_custom_icon(icon_file, 256)
+    if image.isNull():
+        raise ValueError("Формат изображения не поддерживается или иконка отсутствует.")
+    destination = app_folder() / DATA_DIRNAME / "choice_icons"
+    destination.mkdir(parents=True, exist_ok=True)
+    source = Path(icon_file)
+    identity = "\0".join((
+        str(Path(script).resolve(strict=False)).casefold(),
+        str(source.resolve(strict=False)).casefold(),
+        str(source.stat().st_mtime_ns),
+        str(source.stat().st_size),
+    ))
+    name = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20] + ".png"
+    target = destination / name
+    temporary = destination / (name + ".tmp")
+    try:
+        if not image.save(str(temporary), "PNG"):
+            raise OSError("Qt не смог сохранить изображение в PNG.")
+        os.replace(temporary, target)
+        choice_windows_ico_for_png(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target
+
+
 def python_card_icon() -> QIcon:
     """Встроенная сине-жёлтая иконка Python без внешних ресурсов."""
     pixmap = QPixmap(64, 64)
@@ -1751,12 +1829,12 @@ class ManualCardsHome(QWidget):
         self.select_card(path)
         self.stopRequested.emit(path)
 
-    def set_cards(self, paths, active, icons, health=None):
+    def set_cards(self, paths, active, icons, health=None, force=False):
         paths = list(paths)
         active = set(active)
         icons = dict(icons)
         health = dict(health or {})
-        if (paths != self._paths or active != self._active or icons != self._icons
+        if (force or paths != self._paths or active != self._active or icons != self._icons
                 or health != getattr(self, "_health", {})):
             self._paths, self._active, self._icons = paths, active, icons
             self._health = health
@@ -1840,10 +1918,10 @@ class ManualCardsHome(QWidget):
         top = QHBoxLayout()
         icon_label = QLabel(tile)
         icon_path = self._icons.get(path, "")
-        icon = QIcon(icon_path) if icon_path and Path(icon_path).is_file() else QIcon()
-        if icon.isNull():
-            icon = self._python_icon
-        icon_label.setPixmap(icon.pixmap(36, 36))
+        pixmap = choice_load_custom_icon(icon_path, 72) if icon_path else QPixmap()
+        if pixmap.isNull():
+            pixmap = self._python_icon.pixmap(72, 72)
+        icon_label.setPixmap(pixmap.scaled(36, 36, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         icon_label.setFixedSize(40, 40)
         icon_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         top.addWidget(icon_label)
@@ -3066,7 +3144,7 @@ class FriendlyLauncher(QMainWindow):
             f"Главная: подготовлено {len(added)} карточек приложений", 5000
         )
 
-    def _refresh_home_cards(self) -> None:
+    def _refresh_home_cards(self, force=False) -> None:
         if not hasattr(self, "cards_home"):
             return
         chosen = []
@@ -3082,7 +3160,7 @@ class FriendlyLauncher(QMainWindow):
             if rid in self.processes and self.processes[rid].state() != QProcess.NotRunning
         }
         self.cards_home.set_cards(chosen, running, self.settings.per_script_icon or {},
-                                  self.settings.process_health or {})
+                                  self.settings.process_health or {}, force=force)
         self.cards_home.set_github_statuses(self._card_github_statuses)
 
     def _check_card_github_statuses(self, force=False) -> None:
@@ -4810,51 +4888,83 @@ class FriendlyLauncher(QMainWindow):
             return
 
         self.settings.per_script_icon = self.settings.per_script_icon or {}
-        current = (self.settings.per_script_icon.get(script, "") or "").strip()
+        previous = (self.settings.per_script_icon.get(script, "") or "").strip()
+        icon_cache_dir = app_folder() / DATA_DIRNAME / "choice_icons"
         start_dir = (
-            str(Path(current).parent)
-            if current and Path(current).exists()
+            str(Path(previous).parent)
+            if previous and Path(previous).is_file()
+            and Path(previous).parent != icon_cache_dir
             else str(Path(script).resolve().parent)
         )
-
         path, _ = QFileDialog.getOpenFileName(
             self, "Выбери иконку для скрипта", start_dir,
-            "Иконки (*.ico *.exe *.dll);;Все файлы (*)",
+            "Изображения и иконки (*.ico *.png *.jpg *.jpeg *.bmp *.gif *.webp *.svg);;"
+            "Иконки программ (*.exe *.dll);;Все файлы (*)",
         )
         if not path:
             return
-        p = Path(path)
-        if not p.exists():
-            QMessageBox.warning(self, "Иконка", f"Файл не найден: {path}")
+        try:
+            saved_icon = choice_save_custom_icon(script, path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Иконка", "Не удалось установить иконку:\n" + str(exc))
             return
-        self.settings.per_script_icon[script] = str(p)
-        self._save_settings()
-        self.statusBar().showMessage(f"Иконка сохранена: {p}", 4000)
+
+        self.settings.per_script_icon[script] = str(saved_icon)
+        try:
+            self._save_settings()
+            if ((Settings.load(config_file()).per_script_icon or {}).get(script) or "") != str(saved_icon):
+                raise OSError("Настройки Choice не сохранили путь к иконке.")
+        except Exception as exc:
+            if previous:
+                self.settings.per_script_icon[script] = previous
+            else:
+                self.settings.per_script_icon.pop(script, None)
+            QMessageBox.warning(self, "Иконка", "Не удалось сохранить настройку:\n" + str(exc))
+            return
+        self._refresh_home_cards(force=True)
+        self.statusBar().showMessage(f"Иконка установлена: {Path(path).name}", 4000)
 
     def _clear_icon_for_current_script(self) -> None:
         script = (self._current_script_path() or "").strip()
         if not script:
             QMessageBox.information(self, "Иконка", "Скрипт не выбран.")
             return
-        m = self.settings.per_script_icon or {}
-        if script in m:
-            m.pop(script, None)
-            self.settings.per_script_icon = m
-            self._save_settings()
-            self.statusBar().showMessage("Иконка для скрипта сброшена", 3000)
-        else:
+        mapping = self.settings.per_script_icon or {}
+        if script not in mapping:
             self.statusBar().showMessage("Иконка для скрипта не задана", 2500)
+            return
+        previous = mapping.pop(script)
+        self.settings.per_script_icon = mapping
+        try:
+            self._save_settings()
+            if script in (Settings.load(config_file()).per_script_icon or {}):
+                raise OSError("Не удалось сохранить сброс иконки.")
+        except Exception as exc:
+            mapping[script] = previous
+            QMessageBox.warning(self, "Иконка", "Не удалось сбросить иконку:\n" + str(exc))
+            return
+        self._refresh_home_cards(force=True)
+        self.statusBar().showMessage("Иконка для скрипта сброшена", 3000)
 
     def _icon_for_script(self, script: str) -> Optional[str]:
         script = (script or "").strip()
         if not script:
             return None
         raw = ((self.settings.per_script_icon or {}).get(script, "") or "").strip()
-        if raw:
-            p = Path(raw)
-            if p.exists():
-                return str(p)
-        return None
+        if not raw:
+            return None
+        path = Path(raw)
+        if not path.is_file():
+            return None
+        if path.suffix.casefold() == ".png":
+            ico = path.with_suffix(".ico")
+            if ico.is_file():
+                return str(ico)
+            try:
+                return str(choice_windows_ico_for_png(path))
+            except (ValueError, OSError):
+                return None
+        return str(path)
 
     # ------------------------------------------------------------
     # Превью / статус
