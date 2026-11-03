@@ -64,6 +64,8 @@ def main() -> int:
     parser.add_argument("--runner", type=Path, required=True)
     parser.add_argument("--extras-dir", type=Path)
     args = parser.parse_args()
+    if args.extras_dir is None:
+        args.extras_dir = args.staged.parent / "extras"
     if not wait_for_exit(args.pid):
         print("Choice не завершился: обновление отменено", file=sys.stderr)
         return 2
