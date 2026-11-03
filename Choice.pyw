@@ -5346,10 +5346,14 @@ class FriendlyLauncher(QMainWindow):
                 raise FileNotFoundError("Choice.pyw не найден рядом с лаунчером")
             config = CHOICE_UPDATE_SOURCE
             self._self_update_signal.progress.emit(0, 0, "Подключение к GitHub: Choice.pyw")
-            remote = github_api_script(config, token)
+            remote = github_api_script(config, token, fresh=True)
             self._self_update_signal.progress.emit(1, 1, "Загружен Choice.pyw")
             current = target.read_bytes()
-            if current == remote["content"]:
+            local_sha256 = hashlib.sha256(current).hexdigest()
+            remote_sha256 = hashlib.sha256(remote["content"]).hexdigest()
+            self._append_output("> Choice self-update SHA-256: local="
+                                + local_sha256[:16] + " remote=" + remote_sha256[:16])
+            if local_sha256 == remote_sha256:
                 self._self_update_signal.finished.emit({"unchanged": True}, None)
                 return
             ast.parse(remote["content"].decode("utf-8-sig"), filename="Choice.pyw")
@@ -5386,6 +5390,15 @@ class FriendlyLauncher(QMainWindow):
             self._set_choice_update_indicator("current")
             self.statusBar().showMessage("Choice уже актуален", 5000)
             QMessageBox.information(self, "Обновление Choice", "Установлена последняя версия Choice.")
+            return
+        staged_file = Path(result["staged"])
+        local_file = Path(result["target"])
+        if (not staged_file.is_file() or not local_file.is_file()
+                or hashlib.sha256(staged_file.read_bytes()).digest()
+                   == hashlib.sha256(local_file.read_bytes()).digest()):
+            self._set_choice_update_indicator("current")
+            QMessageBox.information(self, "Обновление Choice",
+                "Установлена последняя версия Choice. Замена не требуется.")
             return
         self._set_choice_update_indicator("available")
         answer = QMessageBox.question(
