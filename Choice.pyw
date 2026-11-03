@@ -2387,6 +2387,8 @@ def choice_organizer_plan(root: Path) -> list[dict]:
                 continue
             if path.suffix.casefold() not in _ORGANIZER_DOCUMENT_SUFFIXES:
                 continue
+            if path.stat().st_size > 50 * 1024 * 1024:
+                continue
             topic = choice_organizer_topic(path.name)
             target = root / _ORGANIZER_DIR / topic / path.name
             if target.exists():
@@ -2437,7 +2439,13 @@ def choice_organizer_apply(root: Path, selected: list[dict]) -> tuple[int, list[
                 or not target.resolve(strict=False).is_relative_to(root)):
             errors.append("Пропущено (отсутствует, занято или небезопасный путь): " + str(source))
             continue
+        if (entry["kind"] == "document" and (
+                source.stat().st_size > 50 * 1024 * 1024
+                or shutil.disk_usage(root).free < source.stat().st_size + 100 * 1024 * 1024)):
+            errors.append("Недостаточно свободного места или слишком большой документ: " + str(source))
+            continue
         record = None
+        created_target = False
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             # Записываем запланированную операцию до переноса: восстановление
@@ -2451,6 +2459,7 @@ def choice_organizer_apply(root: Path, selected: list[dict]) -> tuple[int, list[
             if entry["kind"] == "document":
                 # Эксклюзивное создание: чужой файл никогда не перезаписываем.
                 with source.open("rb") as input_file, target.open("xb") as output_file:
+                    created_target = True
                     shutil.copyfileobj(input_file, output_file)
                 shutil.copystat(source, target)
                 record["sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
@@ -2460,6 +2469,11 @@ def choice_organizer_apply(root: Path, selected: list[dict]) -> tuple[int, list[
                 shutil.move(str(source), str(target))
         except (OSError, shutil.Error) as exc:
             errors.append(str(source) + ": " + str(exc))
+            if created_target and target.is_file() and not target.is_symlink():
+                try:
+                    target.unlink()
+                except OSError:
+                    pass
             if source.exists() and record in manifest["items"]:
                 manifest["items"].remove(record)
                 manifest_path.write_text(
