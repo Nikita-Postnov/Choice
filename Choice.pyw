@@ -3735,8 +3735,10 @@ class FriendlyLauncher(QMainWindow):
         for action in (self.action_run, self.action_restart,
                        self.action_open_in_editor, self.action_check_requirements):
             action.setEnabled(bool(script))
-        self.action_github_pull.setEnabled(bool(script) and not self._github_busy)
-        self.action_github_push.setEnabled(bool(script) and not self._github_busy)
+        self.action_github_pull.setEnabled(
+            bool(script) and not self._github_busy and not self._bulk_busy)
+        self.action_github_push.setEnabled(
+            bool(script) and not self._github_busy and not self._bulk_busy)
         self._update_stop_enabled()
 
     def _choose_home_card(self) -> None:
@@ -4887,7 +4889,7 @@ class FriendlyLauncher(QMainWindow):
             self._clear_icon_for_current_script()
 
     def _self_update_start(self) -> None:
-        if self._self_update_busy or self._github_busy:
+        if self._self_update_busy or self._github_busy or self._bulk_busy:
             QMessageBox.information(self, "Обновление Choice", "Дождись завершения текущей операции GitHub.")
             return
         token = choice_token_read()
@@ -5046,6 +5048,7 @@ class FriendlyLauncher(QMainWindow):
         self.action_github_all.setEnabled(False)
         self.action_github_update_all.setEnabled(False)
         self.cards_home.update_all_button.setEnabled(False)
+        self._update_toolbar_selection()
         self._github_progress_begin("Сравниваю версии скриптов с GitHub…")
         threading.Thread(target=self._bulk_update_worker,
                          args=(targets, self._github_token or choice_token_read()),
@@ -5066,6 +5069,7 @@ class FriendlyLauncher(QMainWindow):
         self.action_github_all.setEnabled(True)
         self.action_github_update_all.setEnabled(True)
         self.cards_home.update_all_button.setEnabled(True)
+        self._update_toolbar_selection()
 
     def _bulk_update_finished(self, result, problem) -> None:
         self._github_progress_end()
@@ -5291,7 +5295,7 @@ class FriendlyLauncher(QMainWindow):
         return True
 
     def _github_start(self, operation: str) -> None:
-        if self._github_busy or self._self_update_busy:
+        if self._github_busy or self._self_update_busy or self._bulk_busy:
             QMessageBox.information(self, "GitHub", "Предыдущее действие ещё выполняется.")
             return
         script = self._current_script_path()
