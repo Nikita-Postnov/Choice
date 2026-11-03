@@ -51,7 +51,7 @@ class ChoiceUpdateFreshTests(unittest.TestCase):
         }
         self.raw = b"print('test')"
         self.sha = hashlib.sha1(
-            b"blob " + str(len(self.raw)).encode("ascii") + b"\\0" + self.raw
+            b"blob " + str(len(self.raw)).encode("ascii") + bytes([0]) + self.raw
         ).hexdigest()
         self.response = json.dumps({
             "type": "file", "encoding": "base64",
