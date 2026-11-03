@@ -1,6 +1,7 @@
 """Изолированные тесты безопасной сортировки Launcher без Qt."""
 import ast
 import json
+import hashlib
 import os
 import shutil
 import tempfile
@@ -32,7 +33,7 @@ for node in TREE.body:
 assert len(NODES) == len(FUNCTIONS) + len(CONSTANTS)
 ENV = {
     "os": os, "Path": Path, "json": json, "shutil": shutil,
-    "time": time, "uuid": uuid,
+    "time": time, "uuid": uuid, "hashlib": hashlib,
 }
 exec(compile(ast.Module(body=NODES, type_ignores=[]), "choice_organizer", "exec"), ENV)
 
@@ -60,50 +61,58 @@ class ChoiceOrganizerTests(unittest.TestCase):
              "Разобранное Launcher/Screenshot/screenshot-guide.pdf"],
         )
 
-    def test_cache_folder_quarantined_and_restorable(self):
-        (self.root / "Nicholas").mkdir()
-        cache = self.root / "Nicholas" / "__pycache__"
+    def test_nested_caches_are_never_candidates(self):
+        for folder_name in ("NicholasVoice", "noteapp", "Runtime", "Data", "vendor"):
+            cache = self.root / folder_name / "vendor" / "lib" / "__pycache__"
+            cache.mkdir(parents=True)
+            (cache / "module.pyc").write_bytes(b"keep")
+        root_cache = self.root / "__pycache__"
+        root_cache.mkdir()
+        (root_cache / "choice.pyc").write_bytes(b"keep")
+        plan = ENV["choice_organizer_plan"](self.root)
+        self.assertEqual(plan, [])
+        self.assertTrue(root_cache.exists())
+
+    def test_only_root_tool_cache_is_quarantined_and_restorable(self):
+        cache = self.root / ".pytest_cache"
         cache.mkdir()
-        (cache / "cached.pyc").write_bytes(b"pyc")
-        (self.root / "Runtime").mkdir()
-        system_cache = self.root / "Runtime" / "__pycache__"
-        system_cache.mkdir()
-        (system_cache / "keep.pyc").write_bytes(b"do-not-touch")
+        (cache / "state").write_bytes(b"temporary")
         plan = ENV["choice_organizer_plan"](self.root)
         self.assertEqual(len(plan), 1)
         self.assertEqual(plan[0]["kind"], "cache")
         count, errors = ENV["choice_organizer_apply"](self.root, plan)
         self.assertEqual((count, errors), (1, []))
         self.assertFalse(cache.exists())
-        self.assertTrue(system_cache.exists())
         restored, errors = ENV["choice_organizer_restore"](self.root)
         self.assertEqual((restored, errors), (1, []))
-        self.assertEqual((cache / "cached.pyc").read_bytes(), b"pyc")
+        self.assertEqual((cache / "state").read_bytes(), b"temporary")
 
-    def test_document_move_and_restore_exact_original(self):
+    def test_document_copy_keeps_original_and_restore_removes_only_copy(self):
         source = self.root / "punto-guide.pdf"
         source.write_bytes(b"manual")
         plan = ENV["choice_organizer_plan"](self.root)
         count, errors = ENV["choice_organizer_apply"](self.root, plan)
         self.assertEqual((count, errors), (1, []))
         target = self.root / "Разобранное Launcher" / "Punto" / source.name
-        self.assertFalse(source.exists())
+        self.assertEqual(source.read_bytes(), b"manual")
         self.assertEqual(target.read_bytes(), b"manual")
         restored, errors = ENV["choice_organizer_restore"](self.root)
         self.assertEqual((restored, errors), (1, []))
         self.assertEqual(source.read_bytes(), b"manual")
+        self.assertFalse(target.exists())
 
-    def test_restore_never_overwrites_existing_file(self):
+    def test_restore_preserves_modified_copy_and_original(self):
         source = self.root / "notes.pdf"
         source.write_bytes(b"original")
         plan = ENV["choice_organizer_plan"](self.root)
         ENV["choice_organizer_apply"](self.root, plan)
-        source.write_bytes(b"new")
+        target = self.root / "Разобранное Launcher" / "Notes" / "notes.pdf"
+        target.write_bytes(b"changed")
         restored, errors = ENV["choice_organizer_restore"](self.root)
         self.assertEqual(restored, 0)
         self.assertTrue(errors)
-        self.assertEqual(source.read_bytes(), b"new")
-        self.assertEqual((self.root / "Разобранное Launcher" / "Notes" / "notes.pdf").read_bytes(), b"original")
+        self.assertEqual(source.read_bytes(), b"original")
+        self.assertEqual(target.read_bytes(), b"changed")
 
     def test_stale_plan_cannot_move_new_or_modified_file_target(self):
         source = self.root / "nicholas-export.zip"
