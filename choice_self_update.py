@@ -68,7 +68,10 @@ def main() -> int:
         return 2
     backup = replace_with_backup(args.target, args.staged)
     try:
-        subprocess.Popen([str(args.runner), str(args.target)], cwd=str(args.target.parent), close_fds=True)
+        environment = os.environ.copy()
+        environment["CHOICE_SHOW_AFTER_UPDATE"] = "1"
+        subprocess.Popen([str(args.runner), str(args.target)],
+                         cwd=str(args.target.parent), close_fds=True, env=environment)
     except OSError:
         shutil.copy2(backup, args.target)
         raise

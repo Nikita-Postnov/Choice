@@ -2948,7 +2948,7 @@ class FriendlyLauncher(QMainWindow):
             self._save_settings()  # сразу записать конфиг с относительными путями
 
         scripts = [s for s in (self.settings.autostart_scripts or []) if (s or "").strip()]
-        if scripts:
+        if scripts and os.environ.get("CHOICE_SHOW_AFTER_UPDATE") != "1":
             self._tray_hide_window()
         self._run_autostart_scripts()
         pending = [p for p in (self.settings.resume_after_update or [])
@@ -7285,7 +7285,7 @@ def main() -> int:
 
     # Есть автозапуск — стартуем свёрнутыми в трей
     scripts = [s for s in (window.settings.autostart_scripts or []) if (s or "").strip()]
-    if not scripts:
+    if not scripts or os.environ.get("CHOICE_SHOW_AFTER_UPDATE") == "1":
         window.show()
 
     return app.exec()
