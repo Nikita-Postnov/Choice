@@ -4993,18 +4993,33 @@ class FriendlyLauncher(QMainWindow):
         self._append_output("> Choice: обновление подготовлено, закрываю лаунчер")
         self._tray_quit()
 
-    def _bulk_update_start(self) -> None:
+    def _bulk_update_start(self, install=False) -> None:
         if self._bulk_busy or self._github_busy or self._self_update_busy:
             QMessageBox.information(self, "Обновления", "Дождись завершения текущей операции.")
             return
-        paths = list(dict.fromkeys(
+        #НП: Берём все зарегистрированные и найденные известные приложения,
+        #НП: а не только карточку, выделенную в данный момент.
+        candidates = (
             list(self.settings.home_cards or []) +
-            list((self.settings.github_scripts or {}).keys())))
-        targets = []
-        for script in paths:
+            list(self.settings.autostart_scripts or []) +
+            list((self.settings.github_scripts or {}).keys()) +
+            [str(path) for path in (getattr(self, "all_scripts", []) or [])]
+        )
+        targets, seen = [], set()
+        configured = self.settings.github_scripts or {}
+        for script in candidates:
             if not isinstance(script, str) or not Path(script).is_file():
                 continue
-            config = (self.settings.github_scripts or {}).get(script) or choice_known_github_source(script)
+            if Path(script).suffix.lower() not in (".py", ".pyw"):
+                continue
+            canonical = str(Path(script).resolve(strict=False)).casefold()
+            if canonical in seen:
+                continue
+            seen.add(canonical)
+            #НП: У Choice отдельный безопасный механизм самообновления.
+            if canonical == str(Path(__file__).resolve(strict=False)).casefold():
+                continue
+            config = configured.get(script) or choice_known_github_source(script)
             if not config:
                 continue
             try:
@@ -5013,53 +5028,40 @@ class FriendlyLauncher(QMainWindow):
                 continue
             targets.append((script, config))
         if not targets:
-            QMessageBox.information(self, "Обновления",
-                "Нет приложений с привязкой к GitHub. Добавь карточку или настрой GitHub для скрипта.")
+            QMessageBox.information(
+                self, "Обновления",
+                "Нет приложений с известным источником GitHub. Добавь карточку "
+                "или настрой GitHub для нужного скрипта.")
             return
         if len(targets) > 32:
-            QMessageBox.warning(self, "Обновления", "Слишком много приложений для одной проверки (максимум 32).")
+            QMessageBox.warning(
+                self, "Обновления", "Слишком много приложений для одной проверки (максимум 32).")
             return
+        self._bulk_auto_install = bool(install)
         self._bulk_busy = True
         self.action_github_all.setEnabled(False)
-        self._github_progress_begin("Проверяю версии приложений…")
+        self.action_github_update_all.setEnabled(False)
+        self.cards_home.update_all_button.setEnabled(False)
+        self._github_progress_begin("Сравниваю версии скриптов с GitHub…")
         threading.Thread(target=self._bulk_update_worker,
-                         args=(targets, choice_token_read()), daemon=True).start()
+                         args=(targets, self._github_token or choice_token_read()),
+                         daemon=True).start()
 
     def _bulk_update_worker(self, targets, token) -> None:
-        updates = []
-        errors = []
-        current = []
         try:
-            for index, (script, config) in enumerate(targets, 1):
-                label = Path(script).name
-                self._bulk_signal.progress.emit(index-1, len(targets),
-                                               "Проверяю " + label)
-                try:
-                    local = Path(script)
-                    if choice_bundle_root(config, script):
-                        stats = {}
-                        files = choice_fetch_github_bundle_incremental(config, token, script,
-                                                                      stats=stats)
-                        changed = any(
-                            not (local.parent / rel).is_file()
-                            or (local.parent / rel).read_bytes() != data
-                            for rel, data in files.items())
-                    else:
-                        payload = github_api_script(config, token)["content"]
-                        compile(payload.decode("utf-8-sig"), script, "exec")
-                        files = {local.name: payload}
-                        changed = local.read_bytes() != payload
-                    if changed:
-                        updates.append((script, files))
-                    else:
-                        current.append(label)
-                except Exception as exc:
-                    errors.append(label + ": " + str(exc))
-            self._bulk_signal.progress.emit(len(targets), len(targets), "Проверка завершена")
-            self._bulk_signal.finished.emit(
-                {"updates": updates, "current": current, "errors": errors}, None)
+            result = choice_bulk_prepare_updates(
+                targets, token,
+                progress=lambda done, total, label:
+                    self._bulk_signal.progress.emit(done, total, label))
+            self._bulk_signal.finished.emit(result, None)
         except Exception as exc:
             self._bulk_signal.finished.emit(None, str(exc))
+
+    def _bulk_enable_controls(self) -> None:
+        self._bulk_busy = False
+        self.action_github_all.setEnabled(True)
+        self.action_github_update_all.setEnabled(True)
+        self.cards_home.update_all_button.setEnabled(True)
 
     def _bulk_update_finished(self, result, problem) -> None:
         self._bulk_busy = False
