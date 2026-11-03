@@ -43,9 +43,6 @@ from functools import partial
 from pathlib import Path
 from typing import Optional
 
-from choice_automations import ChoiceAutomationManager
-from choice_maintenance import open_cleanup
-
 from PySide6.QtCore import (
     Qt,
     QFileInfo,
@@ -2870,7 +2867,6 @@ class FriendlyLauncher(QMainWindow):
         self._uptime_timer.timeout.connect(self._update_running_uptimes)
         self._uptime_timer.start()
 
-        self._choice_automation_manager = ChoiceAutomationManager(self)
         self._create_actions()
         self._create_toolbar()
         self._create_main_ui()
@@ -2950,7 +2946,6 @@ class FriendlyLauncher(QMainWindow):
         if scripts:
             self._tray_hide_window()
         self._run_autostart_scripts()
-        QTimer.singleShot(2000, self._choice_automation_manager.startup)
         pending = [p for p in (self.settings.resume_after_update or [])
                    if isinstance(p, str) and p.strip() and Path(p).is_file()]
         self.settings.resume_after_update = []
@@ -3515,10 +3510,6 @@ class FriendlyLauncher(QMainWindow):
         self.action_portable_import.triggered.connect(self._choice_import)
         self.action_organize_launcher = QAction("Навести порядок в Launcher…", self)
         self.action_organize_launcher.triggered.connect(self._choice_organize_launcher)
-        self.action_choice_automations = QAction("Автоматизации…", self)
-        self.action_choice_automations.triggered.connect(self._choice_automation_manager.open)
-        self.action_choice_cleanup = QAction("Безопасная очистка…", self)
-        self.action_choice_cleanup.triggered.connect(lambda: open_cleanup(self))
 
 
         self.action_open_in_editor = QAction("Открыть в редакторе", self)
@@ -3577,8 +3568,6 @@ class FriendlyLauncher(QMainWindow):
         github_bar.addAction(self.action_portable_export)
         github_bar.addAction(self.action_portable_import)
         github_bar.addAction(self.action_organize_launcher)
-        github_bar.addAction(self.action_choice_automations)
-        github_bar.addAction(self.action_choice_cleanup)
         github_bar.addAction(self.action_configure_editor)
         github_bar.addAction(self.action_clear_output)
         github_bar.addAction(self.action_save_log)
@@ -5359,12 +5348,6 @@ class FriendlyLauncher(QMainWindow):
             staged_helper = staging / "choice_self_update.py"
             staged_choice.write_bytes(remote["content"])
             staged_helper.write_bytes(helper)
-            extras_dir = staging / "extras"
-            extras_dir.mkdir(parents=True, exist_ok=True)
-            for extra_name in ("choice_automations.py", "choice_maintenance.py"):
-                extra = github_api_script(dict(config, path=extra_name), token)["content"]
-                ast.parse(extra.decode("utf-8-sig"), filename=extra_name)
-                (extras_dir / extra_name).write_bytes(extra)
             self._self_update_signal.finished.emit({
                 "unchanged": False, "target": str(target),
                 "staged": str(staged_choice), "helper": str(staged_helper)}, None)
