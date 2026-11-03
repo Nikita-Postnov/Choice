@@ -4911,7 +4911,7 @@ class FriendlyLauncher(QMainWindow):
             "по настройкам автозапуска.\n"
             "Перед заменой Choice.pyw будет создана резервная копия.\n\n"
             "Установить обновление и перезапустить Choice?",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
         if answer != QMessageBox.Yes:
             return
         root = app_folder()
@@ -5045,7 +5045,7 @@ class FriendlyLauncher(QMainWindow):
         info += "\n\nУстановить найденные обновления?"
         if QMessageBox.question(
                 self, "Обновить все скрипты с GitHub", info,
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
             self._bulk_finish_ui()
             return
 
@@ -5317,7 +5317,7 @@ class FriendlyLauncher(QMainWindow):
                             + "\n\nПеред заменой Choice создаст резервную копию.")
             if QMessageBox.question(self, "Обновление с GitHub", question,
                                     QMessageBox.Yes | QMessageBox.No,
-                                    QMessageBox.No) != QMessageBox.Yes:
+                                    QMessageBox.Yes) != QMessageBox.Yes:
                 self._github_show_result(
                     Path(script).name + ": обновление отменено; локальные файлы не изменены.",
                     "info")
