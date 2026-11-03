@@ -5655,11 +5655,12 @@ class FriendlyLauncher(QMainWindow):
             return
         if operation == "push":
             if QMessageBox.question(self, "Отправка на GitHub",
-                    "Отправить выбранный локальный скрипт в GitHub?\n\n"
+                    "ОТПРАВИТЬ локальный скрипт на GitHub? Это НЕ загрузка обновления.\n\n"
                     + Path(script).name + " → " + config["owner"] + "/" + config["repo"]
                     + "/" + config["path"] + " (" + config["branch"] + ")\n\n"
-                    "Если на GitHub другая версия, она будет заменена после подтверждения.",
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
+                    "ВНИМАНИЕ: существующая версия GitHub будет заменена.\n"
+                    "Для получения исправлений используй «Загрузить скрипт с GitHub».",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
         else:
             if self._is_same_script_running(script):
