@@ -5351,8 +5351,6 @@ class FriendlyLauncher(QMainWindow):
             current = target.read_bytes()
             local_sha256 = hashlib.sha256(current).hexdigest()
             remote_sha256 = hashlib.sha256(remote["content"]).hexdigest()
-            self._append_output("> Choice self-update SHA-256: local="
-                                + local_sha256[:16] + " remote=" + remote_sha256[:16])
             if local_sha256 == remote_sha256:
                 self._self_update_signal.finished.emit({"unchanged": True}, None)
                 return
@@ -5393,9 +5391,12 @@ class FriendlyLauncher(QMainWindow):
             return
         staged_file = Path(result["staged"])
         local_file = Path(result["target"])
-        if (not staged_file.is_file() or not local_file.is_file()
-                or hashlib.sha256(staged_file.read_bytes()).digest()
-                   == hashlib.sha256(local_file.read_bytes()).digest()):
+        if not staged_file.is_file() or not local_file.is_file():
+            self._set_choice_update_indicator("error", "Файлы обновления отсутствуют")
+            QMessageBox.warning(self, "Обновление Choice",
+                "Файл обновления или текущий Choice.pyw отсутствует. Установка отменена.")
+            return
+        if hashlib.sha256(staged_file.read_bytes()).digest() == hashlib.sha256(local_file.read_bytes()).digest():
             self._set_choice_update_indicator("current")
             QMessageBox.information(self, "Обновление Choice",
                 "Установлена последняя версия Choice. Замена не требуется.")
