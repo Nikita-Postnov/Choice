@@ -2407,6 +2407,63 @@ def choice_organizer_plan(root: Path) -> list[dict]:
     return result
 
 
+def choice_organizer_inventory(root: Path) -> list[dict]:
+    """Инвентаризация только первого уровня Launcher без изменений и обхода содержимого."""
+    root = Path(root).resolve(strict=True)
+    records = []
+    protected_dirs = {
+        "runtime": "Портативный Python и библиотеки",
+        "data": "Настройки и пользовательские данные",
+        ".git": "История Git",
+        "notes": "Личные заметки",
+        "noteapp": "Рабочие модули Notes",
+        "nicholasvoice": "Распознавание речи и зависимости Nicholas",
+        ".choice_backups": "Резервные копии обновлений",
+        "разобранное launcher": "Результаты предыдущей сортировки",
+        "tests": "Тесты приложений",
+    }
+    program_extensions = {".py", ".pyw", ".exe", ".dll", ".pyd", ".bat",
+                          ".cmd", ".ps1", ".vbs", ".json", ".ini", ".toml",
+                          ".yaml", ".yml", ".db", ".sqlite", ".sqlite3"}
+    for path in sorted(root.iterdir(), key=lambda item: item.name.casefold()):
+        name = path.name.casefold()
+        topic = choice_organizer_topic(path.name)
+        if path.is_symlink():
+            category, reason = "Защищено", "Ссылка или перенаправление; не трогать"
+        elif path.is_dir():
+            category = "Папка"
+            reason = protected_dirs.get(name, "Содержимое папки не анализируется и не перемещается")
+        elif path.is_file() and (name in _ORGANIZER_KEEP_FILES or
+                                 path.suffix.casefold() in program_extensions):
+            category, reason = "Рабочий файл", "Код, запуск, конфигурация или важный файл"
+        elif path.is_file() and path.suffix.casefold() in _ORGANIZER_DOCUMENT_SUFFIXES:
+            category, reason = "Документ / архив", "Можно создать тематическую копию, оригинал останется"
+        else:
+            category, reason = "Прочее", "Неизвестное назначение; автоматически не перемещается"
+        if path.is_dir() and name in _ORGANIZER_CACHE_NAMES:
+            category, reason = "Служебный кэш", "Карантин доступен по отдельному подтверждению"
+        try:
+            size = path.stat().st_size if path.is_file() else None
+        except OSError:
+            size = None
+        records.append({
+            "name": path.name, "path": path, "topic": topic,
+            "category": category, "reason": reason, "size": size
+        })
+    return records
+
+
+def choice_organizer_inventory_summary(records: list[dict], plan: list[dict]) -> dict:
+    return {
+        "items": len(records),
+        "folders": sum(item["category"] in ("Папка", "Служебный кэш") for item in records),
+        "files": sum(item["category"] not in ("Папка", "Служебный кэш") for item in records),
+        "protected": sum(item["category"] in ("Защищено", "Рабочий файл") for item in records),
+        "candidates": len(plan),
+        "topics": len(set(item["topic"] for item in records)),
+    }
+
+
 def _choice_organizer_session_dir(root: Path) -> Path:
     return Path(root).joinpath(*_ORGANIZER_META) / "sessions"
 
@@ -2557,8 +2614,27 @@ class ChoiceOrganizerDialog(QDialog):
         description.setWordWrap(True)
         layout.addWidget(description)
         self.entries = []
+        self.inventory = []
+        self.summary_label = QLabel(self)
+        self.summary_label.setWordWrap(True)
+        layout.addWidget(self.summary_label)
+        self.pages = QTabWidget(self)
         self.listing = QListWidget(self)
-        layout.addWidget(self.listing, 1)
+        self.pages.addTab(self.listing, "Безопасные действия")
+        inventory_page = QWidget(self)
+        inventory_layout = QVBoxLayout(inventory_page)
+        inventory_top = QHBoxLayout()
+        inventory_top.addWidget(QLabel("Тема:", self))
+        self.topic_filter = QComboBox(self)
+        self.topic_filter.addItem("Все темы")
+        self.topic_filter.currentTextChanged.connect(self._render_inventory)
+        inventory_top.addWidget(self.topic_filter, 1)
+        inventory_layout.addLayout(inventory_top)
+        self.inventory_list = QListWidget(self)
+        self.inventory_list.setToolTip("Только просмотр; рабочие файлы и папки нельзя перемещать из этого списка")
+        inventory_layout.addWidget(self.inventory_list, 1)
+        self.pages.addTab(inventory_page, "Структура Launcher (только просмотр)")
+        layout.addWidget(self.pages, 1)
         buttons = QHBoxLayout()
         refresh = QPushButton("Повторить анализ", self)
         refresh.clicked.connect(self._refresh)
@@ -2569,6 +2645,9 @@ class ChoiceOrganizerDialog(QDialog):
         restore = QPushButton("Восстановить последний перенос", self)
         restore.clicked.connect(self._restore)
         buttons.addWidget(restore)
+        report = QPushButton("Сохранить отчёт", self)
+        report.clicked.connect(self._save_inventory_report)
+        buttons.addWidget(report)
         close = QPushButton("Закрыть", self)
         close.clicked.connect(self.accept)
         buttons.addWidget(close)
@@ -2579,12 +2658,31 @@ class ChoiceOrganizerDialog(QDialog):
         self.listing.clear()
         try:
             self.entries = choice_organizer_plan(self.root)
+            self.inventory = choice_organizer_inventory(self.root)
         except OSError as exc:
             self.entries = []
+            self.inventory = []
             QMessageBox.warning(self, "Проверка Launcher", str(exc))
             return
+        summary = choice_organizer_inventory_summary(self.inventory, self.entries)
+        self.summary_label.setText(
+            "Объектов в корне: {items} · Папок: {folders} · Файлов: {files} · "
+            "Рабочих/защищённых: {protected} · Доступных операций: {candidates}"
+            .format(**summary))
+        selected_topic = self.topic_filter.currentText()
+        self.topic_filter.blockSignals(True)
+        self.topic_filter.clear()
+        self.topic_filter.addItem("Все темы")
+        for name in sorted({item["topic"] for item in self.inventory}):
+            self.topic_filter.addItem(name)
+        index = self.topic_filter.findText(selected_topic)
+        self.topic_filter.setCurrentIndex(index if index >= 0 else 0)
+        self.topic_filter.blockSignals(False)
+        self._render_inventory()
         if not self.entries:
-            self.listing.addItem("Кандидатов для сортировки нет.")
+            self.listing.addItem(
+                "Безопасных кандидатов нет. Открой вкладку «Структура Launcher»: "
+                "там показано, что обнаружено и почему это не перемещается.")
         for index, entry in enumerate(self.entries):
             size = (" · " + str(round(entry["size"] / 1024, 1)) + " КиБ"
                     if entry["size"] else "")
@@ -2595,6 +2693,48 @@ class ChoiceOrganizerDialog(QDialog):
             item.setCheckState(Qt.Unchecked)
             item.setData(Qt.UserRole, index)
             self.listing.addItem(item)
+
+    def _render_inventory(self, *_args) -> None:
+        self.inventory_list.clear()
+        topic = self.topic_filter.currentText()
+        grouped = {}
+        for entry in self.inventory:
+            if topic != "Все темы" and entry["topic"] != topic:
+                continue
+            grouped.setdefault(entry["topic"], []).append(entry)
+        for group_name in sorted(grouped):
+            title = QListWidgetItem("━━ " + group_name + " (" + str(len(grouped[group_name])) + ") ━━")
+            title.setFlags(Qt.NoItemFlags)
+            self.inventory_list.addItem(title)
+            for entry in grouped[group_name]:
+                size = (" · " + str(round(entry["size"] / 1024, 1)) + " КиБ"
+                        if entry["size"] is not None else "")
+                icon_text = "📁" if entry["category"] in ("Папка", "Служебный кэш") else "📄"
+                label = (icon_text + " " + entry["name"] + size +
+                         " · " + entry["category"] + " — " + entry["reason"])
+                item = QListWidgetItem(label)
+                item.setToolTip(str(entry["path"]))
+                item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                self.inventory_list.addItem(item)
+
+    def _save_inventory_report(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Отчёт о папке Launcher",
+            str(self.root / "Launcher_inventory.txt"), "Текстовый файл (*.txt)")
+        if not path:
+            return
+        try:
+            lines = ["Инвентаризация Launcher (без изменения файлов)", str(self.root), ""]
+            for entry in self.inventory:
+                size = str(entry["size"]) + " байт" if entry["size"] is not None else "каталог"
+                lines.append(
+                    entry["topic"] + " | " + entry["category"] + " | " +
+                    entry["name"] + " | " + size + " | " + entry["reason"])
+            Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.warning(self, "Отчёт Launcher", str(exc))
+            return
+        QMessageBox.information(self, "Отчёт Launcher", "Отчёт сохранён:\n" + path)
 
     def _apply(self) -> None:
         selected = []
