@@ -234,6 +234,36 @@ class UpdateAllButtonTests(unittest.TestCase):
         self.assertTrue(self.window._bulk_install_report["failed"])
         restart.assert_not_called()
 
+    def test_update_all_uses_only_registered_paths_not_scanned_backups(self):
+        script = self.root / "screenshot.py"
+        script.write_text("print('registered')\n", encoding="utf-8")
+        old_folder = self.root / "old_backup"
+        old_folder.mkdir()
+        copy = old_folder / "screenshot.py"
+        copy.write_text("print('backup')\n", encoding="utf-8")
+        self.window.settings.home_cards = [str(script)]
+        self.window.settings.favorites = [str(script)]
+        self.window.all_scripts = [copy]
+        with patch.object(choice.threading, "Thread") as worker, \
+             patch.object(self.window, "_github_progress_begin"), \
+             patch.object(choice, "choice_token_read", return_value=""):
+            self.window._bulk_update_start(install=True)
+        worker.assert_called_once()
+        targets = worker.call_args.kwargs["args"][0]
+        self.assertEqual([path for path, cfg in targets], [str(script)])
+        self.assertTrue(self.window._bulk_auto_install)
+        self.window._bulk_enable_controls()
+
+    def test_other_update_modes_are_blocked_during_batch(self):
+        self.window._bulk_busy = True
+        with patch.object(choice.QMessageBox, "information") as info, \
+             patch.object(choice, "choice_token_read") as token:
+            self.window._github_start("pull")
+            self.window._self_update_start()
+        self.assertEqual(info.call_count, 2)
+        token.assert_not_called()
+        self.window._bulk_enable_controls()
+
     def test_nothing_new_does_not_request_install_confirmation(self):
         self.window._bulk_auto_install = True
         self.window._bulk_busy = True
