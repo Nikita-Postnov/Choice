@@ -3369,7 +3369,7 @@ class FriendlyLauncher(QMainWindow):
         self.statusBar().addPermanentWidget(self.choice_update_indicator)
 
         button = QPushButton("↓ Обновить Choice с GitHub")
-        button.setMinimumHeight(34)
+        button.setFixedSize(230, 38)
         button.setToolTip("Проверить обновление самого лаунчера Choice")
         button.setStyleSheet(f"""
             QPushButton {{
