@@ -5359,6 +5359,12 @@ class FriendlyLauncher(QMainWindow):
             staged_helper = staging / "choice_self_update.py"
             staged_choice.write_bytes(remote["content"])
             staged_helper.write_bytes(helper)
+            extras_dir = staging / "extras"
+            extras_dir.mkdir(parents=True, exist_ok=True)
+            for extra_name in ("choice_automations.py", "choice_maintenance.py"):
+                extra = github_api_script(dict(config, path=extra_name), token)["content"]
+                ast.parse(extra.decode("utf-8-sig"), filename=extra_name)
+                (extras_dir / extra_name).write_bytes(extra)
             self._self_update_signal.finished.emit({
                 "unchanged": False, "target": str(target),
                 "staged": str(staged_choice), "helper": str(staged_helper)}, None)
