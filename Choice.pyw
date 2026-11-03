@@ -2435,8 +2435,9 @@ def choice_organizer_apply(root: Path, selected: list[dict]) -> tuple[int, list[
         target = entry["target"]
         if entry["kind"] == "cache":
             target = session_dir / "cache" / source.relative_to(root)
-        if source.is_symlink() or not source.exists() or target.exists():
-            errors.append("Пропущено (отсутствует или уже существует): " + str(source))
+        if (source.is_symlink() or not source.exists() or target.exists()
+                or not target.resolve(strict=False).is_relative_to(root)):
+            errors.append("Пропущено (отсутствует, занято или небезопасный путь): " + str(source))
             continue
         record = None
         try:
@@ -2478,8 +2479,12 @@ def choice_organizer_restore(root: Path) -> tuple[int, list[str]]:
             source = root / item["to"]
             target = root / item["from"]
             try:
-                source.relative_to(root)
-                target.relative_to(root)
+                if (not source.resolve(strict=False).is_relative_to(root)
+                        or not target.resolve(strict=False).is_relative_to(root)):
+                    errors.append("Небезопасный путь восстановления")
+                    continue
+                if not source.exists() and target.exists():
+                    continue
                 if source.is_symlink() or target.is_symlink() or target.exists():
                     errors.append("Невозможно восстановить без замены: " + str(target))
                     continue
