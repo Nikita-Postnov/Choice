@@ -2333,7 +2333,7 @@ class ChoiceHotkeyEvents(QAbstractNativeEventFilter):
 _ORGANIZER_DIR = "Разобранное Launcher"
 _ORGANIZER_META = ("Data", "Choice", "organizer")
 _ORGANIZER_CACHE_NAMES = frozenset({
-    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"
+    ".pytest_cache", ".mypy_cache", ".ruff_cache"
 })
 _ORGANIZER_STOP_DIRS = frozenset({
     "runtime", "data", "notes", "node_modules", "venv", ".venv", "env",
@@ -2352,7 +2352,7 @@ _ORGANIZER_KEEP_FILES = frozenset({
     "launcher_config.json", "choice.ico", "choice_backup.zip"
 })
 _ORGANIZER_TOPICS = (
-    ("Nicholas", ("nicholas", "николас", "npcore", "npcore")),
+    ("Nicholas", ("nicholas", "николас", "npcore")),
     ("Notes", ("notes_app", "noteapp", "notes", "заметки")),
     ("Screenshot", ("screenshot", "screen_record", "скрин", "capture", "recording")),
     ("LaptopCare", ("laptop_care", "laptopcare")),
@@ -2371,49 +2371,39 @@ def choice_organizer_topic(name: str) -> str:
 
 
 def choice_organizer_plan(root: Path) -> list[dict]:
-    """Только файлы в корне и явно распознаваемые каталоги кэша.
-    Код, зависимости, иконки, настройки и пользовательские папки не перемещаются.
+    """Консервативный план: копии документов и кэш инструментов только в корне.
+
+    Вложенные каталоги приложений, vendor, noteapp и NicholasVoice не обходим.
+    Даже __pycache__ в корне не предлагаем: это может быть активный кэш кода.
     """
     root = Path(root).resolve(strict=True)
     result = []
     for path in sorted(root.iterdir(), key=lambda item: item.name.casefold()):
-        if not path.is_file() or path.is_symlink():
+        name = path.name.casefold()
+        if path.is_symlink():
             continue
-        if path.name.casefold() in _ORGANIZER_KEEP_FILES:
-            continue
-        if path.suffix.casefold() not in _ORGANIZER_DOCUMENT_SUFFIXES:
-            continue
-        topic = choice_organizer_topic(path.name)
-        target = root / _ORGANIZER_DIR / topic / path.name
-        result.append({
-            "kind": "document", "source": path, "target": target,
-            "label": topic + " / " + path.name, "size": path.stat().st_size
-        })
-
-    # Не заходим в пользовательские, системные и виртуальные окружения.
-    # Символические ссылки полностью исключены из обхода.
-    for current, folders, _files in os.walk(root, topdown=True, followlinks=False):
-        directory = Path(current)
-        depth = len(directory.relative_to(root).parts)
-        if depth >= 5:
-            folders[:] = []
-            continue
-        for name in list(folders):
-            folder = directory / name
-            if folder.is_symlink():
-                folders.remove(name)
+        if path.is_file():
+            if name in _ORGANIZER_KEEP_FILES:
                 continue
-            if name.casefold() in _ORGANIZER_CACHE_NAMES:
-                folders.remove(name)
-                if folder.is_dir():
-                    relative = folder.relative_to(root)
-                    target = root.joinpath(*_ORGANIZER_META) / "quarantine" / relative
-                    result.append({
-                        "kind": "cache", "source": folder, "target": target,
-                        "label": "Кэш / " + relative.as_posix(), "size": 0
-                    })
-            elif name.casefold() in _ORGANIZER_STOP_DIRS:
-                folders.remove(name)
+            if path.suffix.casefold() not in _ORGANIZER_DOCUMENT_SUFFIXES:
+                continue
+            if path.stat().st_size > 50 * 1024 * 1024:
+                continue
+            topic = choice_organizer_topic(path.name)
+            target = root / _ORGANIZER_DIR / topic / path.name
+            if target.exists():
+                continue
+            result.append({
+                "kind": "document", "source": path, "target": target,
+                "label": "Копия / " + topic + " / " + path.name,
+                "size": path.stat().st_size
+            })
+        elif path.is_dir() and name in _ORGANIZER_CACHE_NAMES:
+            result.append({
+                "kind": "cache", "source": path,
+                "target": root.joinpath(*_ORGANIZER_META) / "quarantine" / path.name,
+                "label": "Кэш инструментов / " + path.name, "size": 0
+            })
     return result
 
 
@@ -2445,28 +2435,52 @@ def choice_organizer_apply(root: Path, selected: list[dict]) -> tuple[int, list[
         if entry["kind"] == "cache":
             target = session_dir / "cache" / source.relative_to(root)
         if (source.is_symlink() or not source.exists() or target.exists()
+                or not source.resolve(strict=False).is_relative_to(root)
                 or not target.resolve(strict=False).is_relative_to(root)):
             errors.append("Пропущено (отсутствует, занято или небезопасный путь): " + str(source))
             continue
+        if (entry["kind"] == "document" and (
+                source.stat().st_size > 50 * 1024 * 1024
+                or shutil.disk_usage(root).free < source.stat().st_size + 100 * 1024 * 1024)):
+            errors.append("Недостаточно свободного места или слишком большой документ: " + str(source))
+            continue
         record = None
+        created_target = False
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             # Записываем запланированную операцию до переноса: восстановление
             # переживёт даже аварийное завершение после shutil.move().
             record = {"from": str(source.relative_to(root)),
-                      "to": str(target.relative_to(root))}
+                      "to": str(target.relative_to(root)),
+                      "operation": "copy" if entry["kind"] == "document" else "move"}
             manifest["items"].append(record)
             manifest_path.write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-            shutil.move(str(source), str(target))
+            if entry["kind"] == "document":
+                # Эксклюзивное создание: чужой файл никогда не перезаписываем.
+                with source.open("rb") as input_file, target.open("xb") as output_file:
+                    created_target = True
+                    shutil.copyfileobj(input_file, output_file)
+                shutil.copystat(source, target)
+                record["sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
+                manifest_path.write_text(
+                    json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+            else:
+                shutil.move(str(source), str(target))
         except (OSError, shutil.Error) as exc:
             errors.append(str(source) + ": " + str(exc))
+            if created_target and target.is_file() and not target.is_symlink():
+                try:
+                    target.unlink()
+                except OSError:
+                    pass
             if source.exists() and record in manifest["items"]:
                 manifest["items"].remove(record)
                 manifest_path.write_text(
                     json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     count = sum(1 for item in manifest["items"]
-                if (root / item["to"]).exists() and not (root / item["from"]).exists())
+                if (root / item["to"]).exists()
+                and (item.get("operation") == "copy" or not (root / item["from"]).exists()))
     return count, errors
 
 
@@ -2491,6 +2505,17 @@ def choice_organizer_restore(root: Path) -> tuple[int, list[str]]:
                 if (not source.resolve(strict=False).is_relative_to(root)
                         or not target.resolve(strict=False).is_relative_to(root)):
                     errors.append("Небезопасный путь восстановления")
+                    continue
+                if item.get("operation") == "copy":
+                    if not source.is_file() or source.is_symlink():
+                        errors.append("Копия отсутствует или недоступна: " + str(source))
+                        continue
+                    digest = item.get("sha256")
+                    if not digest or hashlib.sha256(source.read_bytes()).hexdigest() != digest:
+                        errors.append("Копия изменена; оставлена без изменений: " + str(source))
+                        continue
+                    source.unlink()
+                    restored += 1
                     continue
                 if not source.exists() and target.exists():
                     continue
@@ -2525,9 +2550,10 @@ class ChoiceOrganizerDialog(QDialog):
         self.resize(820, 540)
         layout = QVBoxLayout(self)
         description = QLabel(
-            "Складирование файлов по папкам приложений и очистка кэша через карантин.\n"
-            "Исходники, Runtime, Data, настройки, иконки и внутренние папки не меняются.\n"
-            "По умолчанию ничего не выбрано. Перемещения можно восстановить.")
+            "Безопасный режим: документы копируются по тематическим папкам,\n"
+            "исходники остаются на месте. Только кэш инструментов в корне\n"
+            "Launcher можно переместить в карантин. Вложенные кэши приложений\n"
+            "и vendor никогда не предлагаются. Выбор — только вручную.")
         description.setWordWrap(True)
         layout.addWidget(description)
         self.entries = []
@@ -2537,7 +2563,7 @@ class ChoiceOrganizerDialog(QDialog):
         refresh = QPushButton("Повторить анализ", self)
         refresh.clicked.connect(self._refresh)
         buttons.addWidget(refresh)
-        move = QPushButton("Разложить выбранное", self)
+        move = QPushButton("Обработать выбранное безопасно", self)
         move.clicked.connect(self._apply)
         buttons.addWidget(move)
         restore = QPushButton("Восстановить последний перенос", self)
@@ -2583,14 +2609,15 @@ class ChoiceOrganizerDialog(QDialog):
             return
         if QMessageBox.question(
             self, "Подтвердить сортировку",
-            "Переместить выбранные объекты (" + str(len(selected)) +
-            ")?\nПути перенесённых документов изменятся. Исполняемые файлы не затрагиваются.",
+            "Обработать выбранные объекты (" + str(len(selected)) +
+            ")?\nДокументы будут скопированы без изменения оригиналов. "
+            "Только корневой служебный кэш перемещается в карантин.",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No
         ) != QMessageBox.Yes:
             return
         count, errors = choice_organizer_apply(self.root, selected)
         self._refresh()
-        message = "Перемещено: " + str(count)
+        message = "Обработано: " + str(count)
         if errors:
             message += "\nНе выполнено:\n" + "\n".join(errors[:8])
         QMessageBox.information(self, "Сортировка завершена", message)
@@ -2598,7 +2625,8 @@ class ChoiceOrganizerDialog(QDialog):
     def _restore(self) -> None:
         if QMessageBox.question(
             self, "Восстановление",
-            "Вернуть файлы из последнего переноса на исходные места?",
+            "Откатить последнюю операцию? Созданные копии удалятся, "
+            "если они не изменились; служебный кэш вернётся обратно.",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No
         ) != QMessageBox.Yes:
             return
