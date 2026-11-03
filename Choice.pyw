@@ -2438,6 +2438,7 @@ def choice_organizer_apply(root: Path, selected: list[dict]) -> tuple[int, list[
         if source.is_symlink() or not source.exists() or target.exists():
             errors.append("Пропущено (отсутствует или уже существует): " + str(source))
             continue
+        record = None
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             # Записываем запланированную операцию до переноса: восстановление
@@ -2450,7 +2451,7 @@ def choice_organizer_apply(root: Path, selected: list[dict]) -> tuple[int, list[
             shutil.move(str(source), str(target))
         except (OSError, shutil.Error) as exc:
             errors.append(str(source) + ": " + str(exc))
-            if source.exists():
+            if source.exists() and record in manifest["items"]:
                 manifest["items"].remove(record)
                 manifest_path.write_text(
                     json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
