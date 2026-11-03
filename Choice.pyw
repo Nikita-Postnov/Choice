@@ -2317,6 +2317,284 @@ class ChoiceHotkeyEvents(QAbstractNativeEventFilter):
         return False, 0
 
 
+
+# ============================================================
+# Сортировка Launcher: только сопутствующие файлы и кэши
+# ============================================================
+_ORGANIZER_DIR = "Разобранное Launcher"
+_ORGANIZER_META = ("Data", "Choice", "organizer")
+_ORGANIZER_CACHE_NAMES = frozenset({
+    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"
+})
+_ORGANIZER_STOP_DIRS = frozenset({
+    "runtime", "data", "notes", "node_modules", "venv", ".venv", "env",
+    ".git", ".choice_backups", "build", "dist", "site-packages",
+    "сортировка launcher", "разобранное launcher", "архив", "backup",
+    "backups", "logs", "media", "resources", "assets", "tests"
+})
+_ORGANIZER_DOCUMENT_SUFFIXES = frozenset({
+    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".txt", ".md",
+    ".zip", ".7z", ".rar", ".png", ".jpg", ".jpeg", ".webp",
+    ".mp4", ".mov", ".mkv", ".avi"
+})
+_ORGANIZER_KEEP_FILES = frozenset({
+    "readme.md", "requirements.txt", "license", "license.txt",
+    "changelog.md", "pyproject.toml", "setup.cfg", "desktop.ini",
+    "launcher_config.json", "choice.ico", "choice_backup.zip"
+})
+_ORGANIZER_TOPICS = (
+    ("Nicholas", ("nicholas", "николас", "npcore", "npcore")),
+    ("Notes", ("notes_app", "noteapp", "notes", "заметки")),
+    ("Screenshot", ("screenshot", "screen_record", "скрин", "capture", "recording")),
+    ("LaptopCare", ("laptop_care", "laptopcare")),
+    ("Punto", ("punto_like", "punto", "раскладк")),
+    ("LanguageIndicator", ("language_indicator", "langindicator", "индикатор")),
+    ("Choice", ("choice", "launcher", "лаунчер")),
+)
+
+
+def choice_organizer_topic(name: str) -> str:
+    lower = name.casefold()
+    for topic, aliases in _ORGANIZER_TOPICS:
+        if any(alias in lower for alias in aliases):
+            return topic
+    return "Разное"
+
+
+def choice_organizer_plan(root: Path) -> list[dict]:
+    """Только файлы в корне и явно распознаваемые каталоги кэша.
+    Код, зависимости, иконки, настройки и пользовательские папки не перемещаются.
+    """
+    root = Path(root).resolve(strict=True)
+    result = []
+    for path in sorted(root.iterdir(), key=lambda item: item.name.casefold()):
+        if not path.is_file() or path.is_symlink():
+            continue
+        if path.name.casefold() in _ORGANIZER_KEEP_FILES:
+            continue
+        if path.suffix.casefold() not in _ORGANIZER_DOCUMENT_SUFFIXES:
+            continue
+        topic = choice_organizer_topic(path.name)
+        target = root / _ORGANIZER_DIR / topic / path.name
+        result.append({
+            "kind": "document", "source": path, "target": target,
+            "label": topic + " / " + path.name, "size": path.stat().st_size
+        })
+
+    # Не заходим в пользовательские, системные и виртуальные окружения.
+    # Символические ссылки полностью исключены из обхода.
+    for current, folders, _files in os.walk(root, topdown=True, followlinks=False):
+        directory = Path(current)
+        depth = len(directory.relative_to(root).parts)
+        if depth >= 5:
+            folders[:] = []
+            continue
+        for name in list(folders):
+            folder = directory / name
+            if folder.is_symlink():
+                folders.remove(name)
+                continue
+            if name.casefold() in _ORGANIZER_CACHE_NAMES:
+                folders.remove(name)
+                if folder.is_dir():
+                    relative = folder.relative_to(root)
+                    target = root.joinpath(*_ORGANIZER_META) / "quarantine" / relative
+                    result.append({
+                        "kind": "cache", "source": folder, "target": target,
+                        "label": "Кэш / " + relative.as_posix(), "size": 0
+                    })
+            elif name.casefold() in _ORGANIZER_STOP_DIRS:
+                folders.remove(name)
+    return result
+
+
+def _choice_organizer_session_dir(root: Path) -> Path:
+    return Path(root).joinpath(*_ORGANIZER_META) / "sessions"
+
+
+def choice_organizer_apply(root: Path, selected: list[dict]) -> tuple[int, list[str]]:
+    """Повторная проверка плана перед перемещением; без перезаписи файлов."""
+    root = Path(root).resolve(strict=True)
+    available = {str(entry["source"]): entry for entry in choice_organizer_plan(root)}
+    chosen = []
+    for item in selected:
+        candidate = available.get(str(item.get("source")))
+        if candidate is not None and candidate["target"] == item.get("target"):
+            chosen.append(candidate)
+    if not chosen:
+        return 0, ["Нет допустимых файлов для переноса."]
+    session_id = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:8]
+    session_dir = _choice_organizer_session_dir(root) / session_id
+    session_dir.mkdir(parents=True, exist_ok=False)
+    manifest_path = session_dir / "manifest.json"
+    manifest = {"version": 1, "items": [], "restored": False}
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    errors = []
+    for entry in chosen:
+        source = entry["source"]
+        target = entry["target"]
+        if entry["kind"] == "cache":
+            target = session_dir / "cache" / source.relative_to(root)
+        if source.is_symlink() or not source.exists() or target.exists():
+            errors.append("Пропущено (отсутствует или уже существует): " + str(source))
+            continue
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Записываем запланированную операцию до переноса: восстановление
+            # переживёт даже аварийное завершение после shutil.move().
+            record = {"from": str(source.relative_to(root)),
+                      "to": str(target.relative_to(root))}
+            manifest["items"].append(record)
+            manifest_path.write_text(
+                json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+            shutil.move(str(source), str(target))
+        except (OSError, shutil.Error) as exc:
+            errors.append(str(source) + ": " + str(exc))
+            if source.exists():
+                manifest["items"].remove(record)
+                manifest_path.write_text(
+                    json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    count = sum(1 for item in manifest["items"]
+                if (root / item["to"]).exists() and not (root / item["from"]).exists())
+    return count, errors
+
+
+def choice_organizer_restore(root: Path) -> tuple[int, list[str]]:
+    root = Path(root).resolve(strict=True)
+    sessions = _choice_organizer_session_dir(root)
+    if not sessions.is_dir():
+        return 0, ["Сеансов сортировки пока нет."]
+    for session in sorted(sessions.iterdir(), key=lambda path: path.name, reverse=True):
+        manifest_path = session / "manifest.json"
+        if not manifest_path.is_file() or manifest_path.is_symlink():
+            continue
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest.get("restored"):
+            continue
+        restored = 0
+        errors = []
+        for item in reversed(manifest.get("items", [])):
+            source = root / item["to"]
+            target = root / item["from"]
+            try:
+                source.relative_to(root)
+                target.relative_to(root)
+                if source.is_symlink() or target.is_symlink() or target.exists():
+                    errors.append("Невозможно восстановить без замены: " + str(target))
+                    continue
+                if not source.exists():
+                    if target.exists():
+                        continue
+                    errors.append("Файл перемещения отсутствует: " + str(source))
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(source), str(target))
+                restored += 1
+            except (OSError, ValueError, shutil.Error) as exc:
+                errors.append(str(exc))
+        if not errors:
+            manifest["restored"] = True
+            manifest_path.write_text(
+                json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        return restored, errors
+    return 0, ["Нет сеансов для восстановления."]
+
+
+class ChoiceOrganizerDialog(QDialog):
+    """Предварительный просмотр и подтверждаемая сортировка Launcher."""
+
+    def __init__(self, parent, root: Path):
+        super().__init__(parent)
+        self.root = Path(root)
+        self.setWindowTitle("Навести порядок в Launcher")
+        self.resize(820, 540)
+        layout = QVBoxLayout(self)
+        description = QLabel(
+            "Складирование файлов по папкам приложений и очистка кэша через карантин.\n"
+            "Исходники, Runtime, Data, настройки, иконки и внутренние папки не меняются.\n"
+            "По умолчанию ничего не выбрано. Перемещения можно восстановить.")
+        description.setWordWrap(True)
+        layout.addWidget(description)
+        self.entries = []
+        self.listing = QListWidget(self)
+        layout.addWidget(self.listing, 1)
+        buttons = QHBoxLayout()
+        refresh = QPushButton("Повторить анализ", self)
+        refresh.clicked.connect(self._refresh)
+        buttons.addWidget(refresh)
+        move = QPushButton("Разложить выбранное", self)
+        move.clicked.connect(self._apply)
+        buttons.addWidget(move)
+        restore = QPushButton("Восстановить последний перенос", self)
+        restore.clicked.connect(self._restore)
+        buttons.addWidget(restore)
+        close = QPushButton("Закрыть", self)
+        close.clicked.connect(self.accept)
+        buttons.addWidget(close)
+        layout.addLayout(buttons)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        self.listing.clear()
+        try:
+            self.entries = choice_organizer_plan(self.root)
+        except OSError as exc:
+            self.entries = []
+            QMessageBox.warning(self, "Проверка Launcher", str(exc))
+            return
+        if not self.entries:
+            self.listing.addItem("Кандидатов для сортировки нет.")
+        for index, entry in enumerate(self.entries):
+            size = (" · " + str(round(entry["size"] / 1024, 1)) + " КиБ"
+                    if entry["size"] else "")
+            suffix = (" → " + str(entry["target"].relative_to(self.root))
+                      if entry["kind"] == "document" else " → карантин")
+            item = QListWidgetItem(entry["label"] + size + suffix)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Unchecked)
+            item.setData(Qt.UserRole, index)
+            self.listing.addItem(item)
+
+    def _apply(self) -> None:
+        selected = []
+        for index in range(self.listing.count()):
+            item = self.listing.item(index)
+            if item.checkState() == Qt.Checked:
+                entry_index = item.data(Qt.UserRole)
+                if isinstance(entry_index, int):
+                    selected.append(self.entries[entry_index])
+        if not selected:
+            QMessageBox.information(self, "Сортировка", "Сначала отметь файлы для переноса.")
+            return
+        if QMessageBox.question(
+            self, "Подтвердить сортировку",
+            "Переместить выбранные объекты (" + str(len(selected)) +
+            ")?\nПути перенесённых документов изменятся. Исполняемые файлы не затрагиваются.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+        ) != QMessageBox.Yes:
+            return
+        count, errors = choice_organizer_apply(self.root, selected)
+        self._refresh()
+        message = "Перемещено: " + str(count)
+        if errors:
+            message += "\nНе выполнено:\n" + "\n".join(errors[:8])
+        QMessageBox.information(self, "Сортировка завершена", message)
+
+    def _restore(self) -> None:
+        if QMessageBox.question(
+            self, "Восстановление",
+            "Вернуть файлы из последнего переноса на исходные места?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+        ) != QMessageBox.Yes:
+            return
+        count, errors = choice_organizer_restore(self.root)
+        self._refresh()
+        message = "Восстановлено: " + str(count)
+        if errors:
+            message += "\n" + "\n".join(errors[:8])
+        QMessageBox.information(self, "Восстановление", message)
+
+
 class FriendlyLauncher(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -3047,6 +3325,8 @@ class FriendlyLauncher(QMainWindow):
         self.action_portable_export.triggered.connect(self._choice_export)
         self.action_portable_import = QAction("Импортировать настройки Choice…", self)
         self.action_portable_import.triggered.connect(self._choice_import)
+        self.action_organize_launcher = QAction("Навести порядок в Launcher…", self)
+        self.action_organize_launcher.triggered.connect(self._choice_organize_launcher)
 
 
         self.action_open_in_editor = QAction("Открыть в редакторе", self)
@@ -3104,6 +3384,7 @@ class FriendlyLauncher(QMainWindow):
         github_bar.addAction(self.action_health_report)
         github_bar.addAction(self.action_portable_export)
         github_bar.addAction(self.action_portable_import)
+        github_bar.addAction(self.action_organize_launcher)
         github_bar.addAction(self.action_configure_editor)
         github_bar.addAction(self.action_clear_output)
         github_bar.addAction(self.action_save_log)
@@ -3304,6 +3585,9 @@ class FriendlyLauncher(QMainWindow):
         if not active:
             active = ["Нет запущенных приложений"]
         QMessageBox.information(self, "Работоспособность Choice", "\n".join(active))
+
+    def _choice_organize_launcher(self) -> None:
+        ChoiceOrganizerDialog(self, app_folder()).exec()
 
     def _choice_export(self) -> None:
         self._save_settings()
