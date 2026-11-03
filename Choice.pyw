@@ -5357,7 +5357,7 @@ class FriendlyLauncher(QMainWindow):
             ast.parse(remote["content"].decode("utf-8-sig"), filename="Choice.pyw")
             helper_cfg = dict(config, path="choice_self_update.py")
             self._self_update_signal.progress.emit(1, 2, "Получаю помощник обновления…")
-            helper = github_api_script(helper_cfg, token)["content"]
+            helper = github_api_script(helper_cfg, token, fresh=True)["content"]
             self._self_update_signal.progress.emit(2, 2, "Загружен choice_self_update.py")
             ast.parse(helper.decode("utf-8-sig"), filename="choice_self_update.py")
             staging = root / "Data" / "choice_update"
