@@ -1,0 +1,21 @@
+name: Choice update cache regression
+on:
+  pull_request:
+    paths:
+      - Choice.pyw
+      - test_choice_update_fresh.py
+      - .github/workflows/choice-update-regression.yml
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Validate Choice syntax
+        run: python -m py_compile Choice.pyw
+      - name: Check update regression
+        run: python -m unittest -v test_choice_update_fresh
