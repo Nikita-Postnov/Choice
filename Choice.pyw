@@ -1163,7 +1163,7 @@ def github_validate_config(config: dict) -> dict[str, str]:
 
 
 def github_api_script(config: dict, token: str, *, updated: bytes | None = None,
-                      old_sha: str | None = None) -> dict:
+                      old_sha: str | None = None, fresh: bool = False) -> dict:
     config = github_validate_config(config)
     quoted_path = "/".join(urllib.parse.quote(part, safe="") for part in config["path"].split("/"))
     url = ("https://api.github.com/repos/" + config["owner"] + "/" + config["repo"]
@@ -1174,7 +1174,12 @@ def github_api_script(config: dict, token: str, *, updated: bytes | None = None,
         headers["Authorization"] = "Bearer " + token.strip()
     payload = None
     if updated is None:
-        url += "?" + urllib.parse.urlencode({"ref": config["branch"]})
+        query = {"ref": config["branch"]}
+        if fresh:
+            query["_choice_request"] = uuid.uuid4().hex
+            headers["Cache-Control"] = "no-cache, no-store, max-age=0"
+            headers["Pragma"] = "no-cache"
+        url += "?" + urllib.parse.urlencode(query)
     else:
         body = {"message": "Choice: обновить " + config["path"],
                 "content": base64.b64encode(updated).decode("ascii"),
