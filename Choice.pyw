@@ -5001,13 +5001,13 @@ class FriendlyLauncher(QMainWindow):
         if self._bulk_busy or self._github_busy or self._self_update_busy:
             QMessageBox.information(self, "Обновления", "Дождись завершения текущей операции.")
             return
-        #НП: Берём все зарегистрированные и найденные известные приложения,
-        #НП: а не только карточку, выделенную в данный момент.
+        #НП: Обновляем только добавленные/настроенные пользователем скрипты,
+        #НП: а не любые одноимённые копии, найденные сканированием диска.
         candidates = (
             list(self.settings.home_cards or []) +
             list(self.settings.autostart_scripts or []) +
-            list((self.settings.github_scripts or {}).keys()) +
-            [str(path) for path in (getattr(self, "all_scripts", []) or [])]
+            list(self.settings.favorites or []) +
+            list((self.settings.github_scripts or {}).keys())
         )
         targets, seen = [], set()
         configured = self.settings.github_scripts or {}
