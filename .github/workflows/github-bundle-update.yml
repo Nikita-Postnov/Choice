@@ -5,12 +5,14 @@ on:
     paths:
       - Choice.pyw
       - tests/test_choice_bundle_update.py
+      - tests/test_choice_update_all.py
       - .github/workflows/github-bundle-update.yml
   push:
     branches: [main]
     paths:
       - Choice.pyw
       - tests/test_choice_bundle_update.py
+      - tests/test_choice_update_all.py
       - .github/workflows/github-bundle-update.yml
 
 jobs:
@@ -34,4 +36,4 @@ jobs:
         if: runner.os == 'Windows'
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m unittest -v tests.test_choice_bundle_update.BundleFilesTests
+        run: python -m unittest -v tests.test_choice_bundle_update.BundleFilesTests tests.test_choice_update_all
