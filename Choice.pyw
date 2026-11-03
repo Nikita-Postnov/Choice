@@ -3954,9 +3954,13 @@ class FriendlyLauncher(QMainWindow):
             target = app_folder() / "Choice.pyw"
             if not target.is_file():
                 raise FileNotFoundError("Локальный файл Choice.pyw не найден")
-            remote = github_api_script(CHOICE_UPDATE_SOURCE, choice_token_read())
-            available = target.read_bytes() != remote["content"]
-            self._choice_check_signal.finished.emit({"available": available}, None)
+            remote = github_api_script(CHOICE_UPDATE_SOURCE, choice_token_read(), fresh=True)
+            local_hash = hashlib.sha256(target.read_bytes()).hexdigest()
+            remote_hash = hashlib.sha256(remote["content"]).hexdigest()
+            available = local_hash != remote_hash
+            self._choice_check_signal.finished.emit({
+                "available": available, "local_sha256": local_hash,
+                "remote_sha256": remote_hash, "remote_blob_sha": remote["sha"]}, None)
         except Exception as exc:
             self._choice_check_signal.finished.emit(None, str(exc))
 
@@ -3969,8 +3973,15 @@ class FriendlyLauncher(QMainWindow):
             self._set_choice_update_indicator("error", str(problem))
             return
         self._set_choice_update_indicator(
-            "available" if result["available"] else "current"
+            "available" if result["available"] else "current",
+            "Локальный SHA-256: " + result["local_sha256"] + "\n"
+            "GitHub SHA-256: " + result["remote_sha256"] + "\n"
+            "GitHub blob: " + result["remote_blob_sha"]
         )
+        self._append_output(
+            "> Choice GitHub: local=" + result["local_sha256"][:16]
+            + " remote=" + result["remote_sha256"][:16]
+            + (" (отличаются)" if result["available"] else " (совпадают)"))
 
     def _apply_selection_contrast(self) -> None:
         selection_background = QColor(NP["select"])
