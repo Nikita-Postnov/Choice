@@ -5064,9 +5064,15 @@ class FriendlyLauncher(QMainWindow):
         self.cards_home.update_all_button.setEnabled(True)
 
     def _bulk_update_finished(self, result, problem) -> None:
-        self._bulk_busy = False
-        self.action_github_all.setEnabled(True)
         self._github_progress_end()
+        if self._bulk_auto_install:
+            if problem:
+                self._bulk_enable_controls()
+                QMessageBox.warning(self, "Обновления", str(problem))
+            else:
+                self._bulk_auto_install_updates(result)
+            return
+        self._bulk_enable_controls()
         if problem:
             QMessageBox.warning(self, "Обновления", str(problem))
             return
@@ -5114,6 +5120,150 @@ class FriendlyLauncher(QMainWindow):
         if failed:
             message += "\n\nОшибки:\n" + "\n".join(failed)
         QMessageBox.information(self, "Менеджер обновлений", message)
+
+    def _bulk_auto_install_updates(self, result) -> None:
+        """Одно подтверждение, затем обновление только изменившихся приложений."""
+        updates = result["updates"]
+        errors = result["errors"]
+        current = result["current"]
+        checked = len(updates) + len(current) + len(errors)
+        downloaded = result.get("downloaded_files", 0)
+        info = (f"Проверено скриптов: {checked}\n"
+                f"Актуальных (без скачивания): {len(current)}\n"
+                f"Доступно обновлений: {len(updates)}\n"
+                f"Скачано изменённых файлов: {downloaded}")
+        if not updates:
+            self._bulk_enable_controls()
+            if errors:
+                info += "\n\nОшибки проверки:\n" + "\n".join(errors[:12])
+            self._github_show_result(
+                f"Новых версий: 0; актуальных: {len(current)}; ошибок: {len(errors)}",
+                "error" if errors else "success")
+            QMessageBox.information(self, "Обновить все скрипты с GitHub", info)
+            return
+
+        dirty = set()
+        if self._editor_file_path and self.code_editor.document().isModified():
+            dirty.add(str(Path(self._editor_file_path).resolve(strict=False)).casefold())
+        skipped = [Path(script).name + ": не сохранён встроенный редактор"
+                   for script, _ in updates
+                   if str(Path(script).resolve(strict=False)).casefold() in dirty]
+        ready = [(script, files) for script, files in updates
+                 if str(Path(script).resolve(strict=False)).casefold() not in dirty]
+        running = [(script, self._run_ids_for_script(script))
+                   for script, _ in ready]
+        running = [(script, ids) for script, ids in running if ids]
+
+        if not ready:
+            self._bulk_enable_controls()
+            QMessageBox.warning(
+                self, "Обновить все скрипты с GitHub",
+                info + "\n\nИзменения в редакторе не сохранены:\n" + "\n".join(skipped))
+            return
+        if running:
+            info += ("\n\nДля обновления Choice остановит и затем перезапустит:\n"
+                     + "\n".join("• " + Path(script).name for script, _ in running))
+        info += ("\n\nБудут созданы резервные копии изменяемых файлов. "
+                 "Актуальные скрипты не скачиваются и не перезапускаются."
+                 "\n\nУстановить найденные обновления?")
+        if QMessageBox.question(
+                self, "Обновить все скрипты с GitHub", info,
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            self._bulk_enable_controls()
+            self._github_show_result("Пакетное обновление отменено", "info")
+            return
+
+        self._bulk_install_report = {
+            "updated": [], "failed": list(errors), "skipped": skipped,
+            "current": len(current), "checked": checked,
+            "downloaded": downloaded, "restarted": []}
+        self._bulk_pending_installs = {}
+        for script, files in ready:
+            ids = self._run_ids_for_script(script)
+            if ids:
+                self._bulk_pending_installs[script] = {
+                    "files": files, "deadline": time.monotonic() + 15.0}
+                for rid in ids:
+                    self._pending_restarts.pop(rid, None)
+                self._stop_run_ids(ids)
+            else:
+                self._bulk_install_one(script, files, restart=False)
+
+        if self._bulk_pending_installs:
+            self._github_show_result(
+                "Останавливаю запущенные приложения для установки обновлений…", "info")
+            QTimer.singleShot(300, self._bulk_complete_pending_installs)
+        else:
+            self._bulk_auto_finished()
+
+    def _bulk_install_one(self, script: str, files: dict, restart: bool) -> None:
+        label = Path(script).name
+        try:
+            if self._run_ids_for_script(script):
+                raise RuntimeError("Приложение ещё работает; файл не заменён")
+            backup, count = choice_install_github_bundle(script, files)
+            if count:
+                self._bulk_install_report["updated"].append(label)
+                self._append_output(
+                    f"> GitHub: {label} обновлён; файлов: {count}; копия: {backup}")
+            else:
+                self._bulk_install_report["skipped"].append(
+                    label + ": локальные файлы уже совпадают")
+            if self._editor_file_path == script and not self.code_editor.document().isModified():
+                self._editor_load_file(script)
+        except Exception as exc:
+            self._bulk_install_report["failed"].append(label + ": " + str(exc))
+            self._append_error("! GitHub: " + label + ": " + str(exc))
+        finally:
+            #НП: Даже после отказа установки возвращаем в работу остановленное
+            #НП: приложение; штатный установщик восстанавливает файлы из копии.
+            if restart and not self._allow_quit and not self._run_ids_for_script(script):
+                self._start_script_direct(script, clear_output=False)
+                self._bulk_install_report["restarted"].append(label)
+
+    def _bulk_complete_pending_installs(self) -> None:
+        """Не блокируем интерфейс ожиданием QProcess; установка после остановки."""
+        if not self._bulk_pending_installs:
+            return
+        now = time.monotonic()
+        for script, state in list(self._bulk_pending_installs.items()):
+            if self._run_ids_for_script(script):
+                if now >= state["deadline"]:
+                    self._bulk_install_report["failed"].append(
+                        Path(script).name + ": не удалось остановить; не заменён")
+                    del self._bulk_pending_installs[script]
+                continue
+            del self._bulk_pending_installs[script]
+            self._bulk_install_one(script, state["files"], restart=True)
+        if self._bulk_pending_installs:
+            QTimer.singleShot(350, self._bulk_complete_pending_installs)
+        else:
+            self._bulk_auto_finished()
+
+    def _bulk_auto_finished(self) -> None:
+        report = self._bulk_install_report
+        self._bulk_enable_controls()
+        updated = report["updated"]
+        failed = report["failed"]
+        skipped = report["skipped"]
+        summary = (f"Проверено: {report['checked']}\n"
+                   f"Актуальных: {report['current']}\n"
+                   f"Скачано изменённых файлов: {report['downloaded']}\n"
+                   f"Обновлено скриптов: {len(updated)}\n"
+                   f"Перезапущено: {len(report['restarted'])}\n"
+                   f"Пропущено: {len(skipped)}\n"
+                   f"Ошибок: {len(failed)}")
+        if updated:
+            summary += "\n\nОбновлены:\n" + "\n".join(updated[:20])
+        if skipped:
+            summary += "\n\nПропущены:\n" + "\n".join(skipped[:12])
+        if failed:
+            summary += "\n\nОшибки:\n" + "\n".join(failed[:12])
+        self._github_show_result(
+            f"Обновлено: {len(updated)}; актуальных: {report['current']}; ошибок: {len(failed)}",
+            "error" if failed else "success")
+        self._check_card_github_statuses(force=True)
+        QMessageBox.information(self, "Обновить все скрипты с GitHub", summary)
 
     def _github_configure_current(self) -> bool:
         script = self._current_script_path()
