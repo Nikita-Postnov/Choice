@@ -2038,6 +2038,15 @@ class ManualCardsHome(QWidget):
             button.setFixedSize(230, 38)
         layout.addLayout(heading)
 
+        organizer_row = QHBoxLayout()
+        self.organize_launcher_button = QPushButton("🗂 Навести порядок в Launcher", self)
+        self.organize_launcher_button.setObjectName("ChoiceLauncherOrganizerHomeButton")
+        self.organize_launcher_button.setToolTip("Разложить сопутствующие файлы по папкам с предварительным просмотром и восстановлением")
+        self.organize_launcher_button.setFixedSize(230, 38)
+        organizer_row.addWidget(self.organize_launcher_button)
+        organizer_row.addStretch(1)
+        layout.addLayout(organizer_row)
+
         self.github_result_label = QLabel(self)
         self.github_result_label.setObjectName("ChoiceNotesGitHubResult")
         self.github_result_label.setWordWrap(True)
@@ -3814,6 +3823,7 @@ class FriendlyLauncher(QMainWindow):
         self.cards_home.refresh_github_button.clicked.connect(
             lambda: self._check_card_github_statuses(force=True))
         self.cards_home.update_all_button.clicked.connect(self._bulk_update_start)
+        self.cards_home.organize_launcher_button.clicked.connect(self._choice_organize_launcher)
         self.cards_home.launchRequested.connect(self._launch_home_card)
         self.cards_home.stopRequested.connect(self._stop_home_card)
         self.cards_home.removeRequested.connect(self._remove_home_card)
