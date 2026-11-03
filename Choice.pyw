@@ -2030,6 +2030,12 @@ class ManualCardsHome(QWidget):
             "Скачать только новые версии; уже актуальные скрипты не изменять")
         self.update_all_button.setMinimumHeight(38)
         heading.addWidget(self.update_all_button)
+        for button in (
+            self.add_button,
+            self.refresh_github_button,
+            self.update_all_button,
+        ):
+            button.setFixedSize(230, 38)
         layout.addLayout(heading)
 
         self.github_result_label = QLabel(self)
