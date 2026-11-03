@@ -4827,7 +4827,7 @@ class FriendlyLauncher(QMainWindow):
             self._clear_icon_for_current_script()
 
     def _self_update_start(self) -> None:
-        if self._self_update_busy or self._github_busy:
+        if self._self_update_busy or self._github_busy or self._bulk_busy:
             QMessageBox.information(self, "Обновление Choice", "Дождись завершения текущей операции GitHub.")
             return
         token = choice_token_read()
