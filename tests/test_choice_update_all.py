@@ -130,6 +130,104 @@ class BulkWorkerTests(unittest.TestCase):
             self.assertEqual(prepare.call_count, 2)
 
 
+class BulkLifecycleTests(unittest.TestCase):
+    def make_launcher(self):
+        app = Mock()
+        app._editor_file_path = ""
+        app._allow_quit = False
+        app._github_progress_update = Mock()
+        app._github_progress_begin = Mock()
+        app._github_progress_end = Mock()
+        app._bulk_finish_ui = Mock()
+        app._bulk_apply_updates = Mock()
+        app._bulk_install_pending = Mock()
+        app._is_same_script_running.return_value = False
+        app._run_ids_for_script.return_value = []
+        app.code_editor.document().isModified.return_value = False
+        app._bulk_busy = True
+        return app
+
+    def test_already_current_app_is_never_stopped_or_restarted(self):
+        app = self.make_launcher()
+        result = {"updates": [], "current": ["notes_app.py"],
+                  "errors": []}
+        with patch.object(choice.QMessageBox, "information"):
+            choice.FriendlyLauncher._bulk_update_finished(app, result, None)
+        app._stop_run_ids.assert_not_called()
+        app._bulk_apply_updates.assert_not_called()
+        app._bulk_finish_ui.assert_called_once()
+
+    def test_only_changed_running_scripts_are_stopped_and_restarted(self):
+        app = self.make_launcher()
+        app._is_same_script_running.side_effect = lambda path: path == "changed.py"
+        app._run_ids_for_script.return_value = [4]
+        result = {
+            "updates": [("changed.py", {"changed.py": b"print(2)\n"})],
+            "current": ["already_current.py"], "errors": [],
+        }
+        with patch.object(choice.QMessageBox, "question",
+                          return_value=choice.QMessageBox.Yes), \
+             patch.object(choice.QTimer, "singleShot") as delay:
+            choice.FriendlyLauncher._bulk_update_finished(app, result, None)
+        app._stop_run_ids.assert_called_once_with([4])
+        self.assertEqual(app._bulk_pending_update[1], ["changed.py"])
+        self.assertEqual(app._bulk_pending_update[2], ["already_current.py"])
+        app._bulk_apply_updates.assert_not_called()
+        self.assertEqual(delay.call_count, 1)
+
+    def test_user_refusal_does_not_stop_or_install(self):
+        app = self.make_launcher()
+        result = {
+            "updates": [("changed.py", {"changed.py": b"print(2)\n"})],
+            "current": [], "errors": [],
+        }
+        with patch.object(choice.QMessageBox, "question",
+                          return_value=choice.QMessageBox.No):
+            choice.FriendlyLauncher._bulk_update_finished(app, result, None)
+        app._stop_run_ids.assert_not_called()
+        app._bulk_apply_updates.assert_not_called()
+        app._bulk_finish_ui.assert_called_once()
+
+    def test_installation_is_not_attempted_while_process_still_running(self):
+        app = self.make_launcher()
+        app._bulk_pending_update = (
+            [("still_running.py", {"still_running.py": b"print(2)\n"})],
+            ["still_running.py"], [], [],
+        )
+        app._bulk_wait_checks = 0
+        app._is_same_script_running.return_value = True
+        with patch.object(choice.QTimer, "singleShot") as delay:
+            choice.FriendlyLauncher._bulk_install_pending(app)
+        app._bulk_apply_updates.assert_not_called()
+        delay.assert_called_once()
+
+    def test_changed_files_install_only_after_process_exits(self):
+        app = self.make_launcher()
+        app._bulk_pending_update = (
+            [("changed.py", {"changed.py": b"print(2)\n"})],
+            ["changed.py"], ["same.py"], [],
+        )
+        app._bulk_wait_checks = 0
+        choice.FriendlyLauncher._bulk_install_pending(app)
+        app._bulk_apply_updates.assert_called_once()
+        self.assertEqual(app._bulk_apply_updates.call_args.args[1], ["changed.py"])
+
+    def test_successful_install_restarts_changed_running_script_only(self):
+        app = self.make_launcher()
+        app._is_same_script_running.return_value = False
+        app._editor_file_path = None
+        with patch.object(choice, "choice_install_github_bundle",
+                          return_value=(None, 1)) as install, \
+             patch.object(choice.QMessageBox, "information"):
+            choice.FriendlyLauncher._bulk_apply_updates(
+                app, [("changed.py", {"changed.py": b"print(2)\n"})],
+                ["changed.py"], ["already_current.py"], [])
+        install.assert_called_once()
+        app._start_script_direct.assert_called_once_with(
+            "changed.py", clear_output=False)
+        app._bulk_finish_ui.assert_called_once()
+
+
 class BulkToolbarTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
