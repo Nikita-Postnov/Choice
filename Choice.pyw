@@ -1249,8 +1249,12 @@ def choice_card_github_check(script: str, config: dict, token: str) -> dict:
     source = "{owner}/{repo} · {branch} · {path}".format(**config)
     root = choice_bundle_root(config, script)
     if root is None:
-        remote = github_api_script(config, token)
-        same = choice_git_blob_sha(local.read_bytes()) == remote["sha"]
+        #НП: В фоновом индикаторе карточек тоже читаем только метаданные:
+        #НП: повторно скачивать актуальный файл для сравнения не нужно.
+        remote = choice_github_primary_metadata(config, token)
+        local_bytes = local.read_bytes()
+        same = (len(local_bytes) == remote["size"]
+                and choice_git_blob_sha(local_bytes) == remote["sha"])
         return {"state": "current" if same else "available",
                 "detail": source + ("\nЛокальный файл совпадает с GitHub."
                                     if same else "\nЛокальный файл отличается от GitHub.")}
