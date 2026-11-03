@@ -62,15 +62,39 @@ def main() -> int:
     parser.add_argument("--staged", type=Path, required=True)
     parser.add_argument("--pid", type=int, required=True)
     parser.add_argument("--runner", type=Path, required=True)
+    parser.add_argument("--extras-dir", type=Path)
     args = parser.parse_args()
     if not wait_for_exit(args.pid):
         print("Choice не завершился: обновление отменено", file=sys.stderr)
         return 2
     backup = replace_with_backup(args.target, args.staged)
+    extras = ("choice_automations.py", "choice_maintenance.py")
+    backups = []
     try:
+        if args.extras_dir:
+            for name in extras:
+                staged = args.extras_dir / name
+                content = staged.read_bytes()
+                validate_source(content)
+                target = args.target.parent / name
+                if target.is_symlink():
+                    raise ValueError("Нельзя заменять символическую ссылку модуля")
+                previous = target.read_bytes() if target.exists() else None
+                backups.append((target, previous))
+                temp = target.with_suffix(".next.tmp")
+                try:
+                    temp.write_bytes(content)
+                    temp.replace(target)
+                finally:
+                    temp.unlink(missing_ok=True)
         subprocess.Popen([str(args.runner), str(args.target)], cwd=str(args.target.parent), close_fds=True)
-    except OSError:
+    except Exception:
         shutil.copy2(backup, args.target)
+        for target, previous in reversed(backups):
+            if previous is None:
+                target.unlink(missing_ok=True)
+            else:
+                target.write_bytes(previous)
         raise
     return 0
 
