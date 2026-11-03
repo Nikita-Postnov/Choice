@@ -2024,6 +2024,12 @@ class ManualCardsHome(QWidget):
         self.refresh_github_button.setObjectName("ChoiceCardGitHubRefresh")
         self.refresh_github_button.setToolTip("Проверить актуальность всех карточек по GitHub")
         heading.addWidget(self.refresh_github_button)
+        self.update_all_button = QPushButton("↓ Обновить все скрипты с GitHub")
+        self.update_all_button.setObjectName("ChoiceCardGitHubUpdateAll")
+        self.update_all_button.setToolTip(
+            "Скачать только новые версии; уже актуальные скрипты не изменять")
+        self.update_all_button.setMinimumHeight(38)
+        heading.addWidget(self.update_all_button)
         layout.addLayout(heading)
 
         self.github_result_label = QLabel(self)
@@ -3509,6 +3515,7 @@ class FriendlyLauncher(QMainWindow):
         self.cards_home.addRequested.connect(self._choose_home_card)
         self.cards_home.refresh_github_button.clicked.connect(
             lambda: self._check_card_github_statuses(force=True))
+        self.cards_home.update_all_button.clicked.connect(self._bulk_update_start)
         self.cards_home.launchRequested.connect(self._launch_home_card)
         self.cards_home.stopRequested.connect(self._stop_home_card)
         self.cards_home.removeRequested.connect(self._remove_home_card)
@@ -4957,6 +4964,7 @@ class FriendlyLauncher(QMainWindow):
             return
         self._bulk_busy = True
         self.action_github_all.setEnabled(False)
+        self.cards_home.update_all_button.setEnabled(False)
         self._github_progress_begin("Проверяю версии приложений…")
         threading.Thread(target=self._bulk_update_worker,
                          args=(targets, self._github_token or choice_token_read()),
@@ -4988,6 +4996,7 @@ class FriendlyLauncher(QMainWindow):
     def _bulk_update_finished(self, result, problem) -> None:
         self._bulk_busy = False
         self.action_github_all.setEnabled(True)
+        self.cards_home.update_all_button.setEnabled(True)
         self._github_progress_end()
         if problem:
             QMessageBox.warning(self, "Обновления", str(problem))
