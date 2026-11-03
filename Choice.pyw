@@ -2449,7 +2449,10 @@ def choice_organizer_apply(root: Path, selected: list[dict]) -> tuple[int, list[
             manifest_path.write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
             if entry["kind"] == "document":
-                shutil.copy2(str(source), str(target))
+                # Эксклюзивное создание: чужой файл никогда не перезаписываем.
+                with source.open("rb") as input_file, target.open("xb") as output_file:
+                    shutil.copyfileobj(input_file, output_file)
+                shutil.copystat(source, target)
                 record["sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
                 manifest_path.write_text(
                     json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
