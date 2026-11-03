@@ -36,6 +36,18 @@ class ChoiceAutomationManager:
         temp.write_text(json.dumps(self.rules, ensure_ascii=False, indent=2), encoding="utf-8")
         temp.replace(self.path)
 
+    def script_path(self, value):
+        path = Path(str(value))
+        return str((path if path.is_absolute() else self.path.parent.parent / path).resolve(strict=False))
+
+    def stored_path(self, value):
+        path = Path(value).resolve(strict=False)
+        root = self.path.parent.parent.resolve(strict=False)
+        try:
+            return str(path.relative_to(root))
+        except ValueError:
+            return str(path)
+
     def targets(self):
         return {str(Path(p).resolve(strict=False)): Path(p).name
                 for p in (self.launcher.settings.home_cards or [])
@@ -49,7 +61,7 @@ class ChoiceAutomationManager:
         for index, step in enumerate(rule["steps"][:12]):
             if not isinstance(step, dict):
                 continue
-            path = str(Path(str(step.get("script", ""))).resolve(strict=False))
+            path = self.script_path(step.get("script", ""))
             if path not in targets:
                 self.launcher._append_error("Автоматизация: файл не найден в «Мои приложения»")
                 continue
@@ -147,7 +159,7 @@ class ChoiceAutomationManager:
             selected, ok = QInputDialog.getItem(window, "Шаг", "Приложение:", options, 0, False)
             if ok:
                 rule.setdefault("steps", []).append({"action": "start" if action == "Запустить" else "stop",
-                    "script": paths[options.index(selected)]})
+                    "script": self.stored_path(paths[options.index(selected)])})
                 self.save()
                 refresh()
 
