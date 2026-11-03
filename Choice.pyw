@@ -5028,7 +5028,6 @@ class FriendlyLauncher(QMainWindow):
         if errors:
             info += "\n\nОшибки проверки:\n" + "\n".join(errors[:8])
         if not ready:
-            self._github_finish_message = info
             self._github_show_result("Обновления не требуются или недоступны", "info")
             self._bulk_finish_ui()
             QMessageBox.information(self, "Обновить все скрипты с GitHub", info)
@@ -5101,7 +5100,7 @@ class FriendlyLauncher(QMainWindow):
 
         self._github_show_result(
             f"Обновлено: {len(succeeded)}; актуально: {len(current)}; ошибок: {len(failed)}",
-            "error" if failed else "success")
+            "error" if failed or check_errors else "success")
         self._check_card_github_statuses(force=True)
         message = (f"Обновлено: {len(succeeded)}\n"
                    f"Уже актуальны (без загрузки): {len(current)}\n"
