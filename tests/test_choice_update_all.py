@@ -146,6 +146,10 @@ class BulkToolbarTests(unittest.TestCase):
                     self.assertEqual(action.text(), "↓ Обновить все скрипты с GitHub")
                     self.assertEqual(action.objectName(), "ChoiceGitHubUpdateAll")
                     self.assertIn("SHA", action.toolTip())
+                    home_button = window.cards_home.update_all_button
+                    self.assertEqual(home_button.text(), "↓ Обновить все скрипты с GitHub")
+                    self.assertEqual(home_button.objectName(), "ChoiceCardGitHubUpdateAll")
+                    self.assertTrue(home_button.isEnabled())
                 finally:
                     window._allow_quit = True
                     window.close()
