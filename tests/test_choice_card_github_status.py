@@ -28,8 +28,9 @@ class GitHubCardComparisonTests(unittest.TestCase):
     def test_same_file_is_current(self):
         script = self.root / "Screenshot.py"
         script.write_bytes(b"print('same')\n")
-        with patch.object(choice, "github_api_script",
-                          return_value={"sha": choice.choice_git_blob_sha(script.read_bytes())}) as fetch:
+        with patch.object(choice, "choice_github_primary_metadata",
+                          return_value={"sha": choice.choice_git_blob_sha(script.read_bytes()),
+                                        "size": script.stat().st_size}) as fetch:
             result = choice.choice_card_github_check(str(script),
                 {"owner": "Nikita-Postnov", "repo": "CODE", "branch": "main",
                  "path": "Other_dev/screenshot.py"}, "")
@@ -40,8 +41,9 @@ class GitHubCardComparisonTests(unittest.TestCase):
     def test_different_file_is_available(self):
         script = self.root / "Screenshot.py"
         script.write_bytes(b"print('old')\n")
-        with patch.object(choice, "github_api_script",
-                          return_value={"sha": choice.choice_git_blob_sha(b"print('new')\n")}):
+        with patch.object(choice, "choice_github_primary_metadata",
+                          return_value={"sha": choice.choice_git_blob_sha(b"print('new')\n"),
+                                        "size": len(b"print('new')\n")}):
             result = choice.choice_card_github_check(str(script),
                 {"owner": "Nikita-Postnov", "repo": "CODE", "branch": "main",
                  "path": "Other_dev/screenshot.py"}, "")
