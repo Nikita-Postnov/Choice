@@ -2029,6 +2029,7 @@ class SelectableChoiceCard(QFrame):
 
 class ManualCardsHome(QWidget):
     addRequested = Signal()
+    updateAllRequested = Signal()
     contextRequested = Signal(str, object)
     launchRequested = Signal(str)
     stopRequested = Signal(str)
@@ -2067,6 +2068,20 @@ class ManualCardsHome(QWidget):
         self.refresh_github_button.setObjectName("ChoiceCardGitHubRefresh")
         self.refresh_github_button.setToolTip("Проверить актуальность всех карточек по GitHub")
         heading.addWidget(self.refresh_github_button)
+        self.update_all_button = QPushButton("↓ Обновить все скрипты с GitHub")
+        self.update_all_button.setObjectName("ChoiceUpdateAllScriptsGitHub")
+        self.update_all_button.setMinimumHeight(38)
+        self.update_all_button.setToolTip(
+            "Сначала сравнить SHA файлов на GitHub, затем скачать только новые версии. "
+            "Запущенные скрипты после подтверждения будут перезапущены.")
+        self.update_all_button.setStyleSheet(
+            f"QPushButton {{ background: {NP['accent_lo']}; color: white; "
+            f"border: 1px solid {NP['neon']}; border-radius: 8px; "
+            "font-weight: 600; padding: 6px 12px; }"
+            "QPushButton:hover { background: #55307d; }"
+            "QPushButton:disabled { opacity: 0.6; }")
+        self.update_all_button.clicked.connect(self.updateAllRequested.emit)
+        heading.addWidget(self.update_all_button)
         layout.addLayout(heading)
 
         self.github_result_label = QLabel(self)
@@ -2396,6 +2411,9 @@ class FriendlyLauncher(QMainWindow):
         self._bulk_signal.finished.connect(self._bulk_update_finished)
         self._bulk_signal.progress.connect(self._github_progress_update)
         self._bulk_busy = False
+        self._bulk_auto_install = False
+        self._bulk_pending_installs = {}
+        self._bulk_install_report = {"updated": [], "failed": [], "skipped": []}
         self._card_github_statuses = {}
         self._card_github_busy = False
         self._card_github_pending = False
@@ -3096,6 +3114,10 @@ class FriendlyLauncher(QMainWindow):
         self.action_github_settings = QAction("Настроить GitHub для скрипта", self)
         self.action_github_settings.triggered.connect(self._github_configure_current)
 
+        self.action_github_update_all = QAction("Обновить все скрипты с GitHub", self)
+        self.action_github_update_all.triggered.connect(
+            lambda: self._bulk_update_start(install=True))
+
         self.action_choice_update = QAction("Обновить Choice с GitHub", self)
         self.action_choice_update.triggered.connect(self._self_update_start)
 
@@ -3124,6 +3146,7 @@ class FriendlyLauncher(QMainWindow):
         self.action_github_all = QAction("Проверить все обновления", self)
         self.action_github_all.triggered.connect(self._bulk_update_start)
         github_bar.addAction(self.action_github_all)
+        github_bar.addAction(self.action_github_update_all)
         github_bar.addSeparator()
         github_bar.addAction(self.action_open_folder)
         github_bar.addAction(self.action_open_config)
@@ -3549,6 +3572,8 @@ class FriendlyLauncher(QMainWindow):
         self.cards_home.addRequested.connect(self._choose_home_card)
         self.cards_home.refresh_github_button.clicked.connect(
             lambda: self._check_card_github_statuses(force=True))
+        self.cards_home.updateAllRequested.connect(
+            lambda: self._bulk_update_start(install=True))
         self.cards_home.launchRequested.connect(self._launch_home_card)
         self.cards_home.stopRequested.connect(self._stop_home_card)
         self.cards_home.removeRequested.connect(self._remove_home_card)
