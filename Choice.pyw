@@ -5659,7 +5659,7 @@ class FriendlyLauncher(QMainWindow):
                     + Path(script).name + " → " + config["owner"] + "/" + config["repo"]
                     + "/" + config["path"] + " (" + config["branch"] + ")\n\n"
                     "Если на GitHub другая версия, она будет заменена после подтверждения.",
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
                 return
         else:
             if self._is_same_script_running(script):
