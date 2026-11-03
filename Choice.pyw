@@ -1309,6 +1309,41 @@ def choice_card_github_check(script: str, config: dict, token: str) -> dict:
             "detail": source + f"\nСверено файлов: {len(found)}; отличается: {changed}."}
 
 
+def choice_bulk_prepare_update(script: str, config: dict, token: str) -> dict[str, bytes] | None:
+    """Проверяем SHA и скачиваем только изменившиеся файлы приложения."""
+    config = github_validate_config(config)
+    local = Path(script)
+    if not local.is_file():
+        raise FileNotFoundError("Локальный скрипт отсутствует: " + str(local))
+    if choice_bundle_root(config, script):
+        files = choice_fetch_github_bundle_incremental(config, token, script)
+        if all((local.parent / relative).is_file()
+               and (local.parent / relative).read_bytes() == content
+               for relative, content in files.items()):
+            return None
+        return files
+
+    remote = config["path"]
+    parent = remote.rsplit("/", 1)[0] if "/" in remote else ""
+    listing = choice_github_directory(config, token, parent)
+    entry = next((item for item in listing
+                  if item.get("type") == "file" and item.get("path") == remote), None)
+    if entry is None:
+        raise FileNotFoundError("Скрипт не найден в GitHub: " + remote)
+    import re
+    sha = entry.get("sha")
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("GitHub вернул некорректный SHA файла: " + remote)
+    if choice_git_blob_sha(local.read_bytes()) == sha:
+        return None
+
+    payload = github_api_script(config, token)["content"]
+    if choice_git_blob_sha(payload) != sha:
+        raise RuntimeError("Файл на GitHub изменился во время проверки; повтори обновление")
+    compile(payload.decode("utf-8-sig"), str(local), "exec", dont_inherit=True)
+    return {local.name: payload}
+
+
 def choice_bundle_root(config: dict, script: str) -> str | None:
     key = (config["owner"].lower(), config["repo"].lower(), config["path"].lower())
     if Path(script).name.lower() != "notes_app.py":
@@ -3043,7 +3078,10 @@ class FriendlyLauncher(QMainWindow):
         self.addToolBar(github_bar)
         github_bar.addAction(self.action_github_pull)
         github_bar.addAction(self.action_github_push)
-        self.action_github_all = QAction("Проверить все обновления", self)
+        self.action_github_all = QAction("↓ Обновить все скрипты с GitHub", self)
+        self.action_github_all.setObjectName("ChoiceGitHubUpdateAll")
+        self.action_github_all.setToolTip(
+            "Сравнить файлы по SHA, загрузить только отличающиеся версии и предложить установку")
         self.action_github_all.triggered.connect(self._bulk_update_start)
         github_bar.addAction(self.action_github_all)
         github_bar.addSeparator()
@@ -4896,7 +4934,8 @@ class FriendlyLauncher(QMainWindow):
             return
         paths = list(dict.fromkeys(
             list(self.settings.home_cards or []) +
-            list((self.settings.github_scripts or {}).keys())))
+            list((self.settings.github_scripts or {}).keys()) +
+            [str(path) for path in self.all_scripts]))
         targets = []
         for script in paths:
             if not isinstance(script, str) or not Path(script).is_file():
@@ -4920,7 +4959,8 @@ class FriendlyLauncher(QMainWindow):
         self.action_github_all.setEnabled(False)
         self._github_progress_begin("Проверяю версии приложений…")
         threading.Thread(target=self._bulk_update_worker,
-                         args=(targets, choice_token_read()), daemon=True).start()
+                         args=(targets, self._github_token or choice_token_read()),
+                         daemon=True).start()
 
     def _bulk_update_worker(self, targets, token) -> None:
         updates = []
@@ -4929,27 +4969,14 @@ class FriendlyLauncher(QMainWindow):
         try:
             for index, (script, config) in enumerate(targets, 1):
                 label = Path(script).name
-                self._bulk_signal.progress.emit(index-1, len(targets),
-                                               "Проверяю " + label)
+                self._bulk_signal.progress.emit(index - 1, len(targets),
+                                               "Проверяю SHA: " + label)
                 try:
-                    local = Path(script)
-                    if choice_bundle_root(config, script):
-                        stats = {}
-                        files = choice_fetch_github_bundle_incremental(config, token, script,
-                                                                      stats=stats)
-                        changed = any(
-                            not (local.parent / rel).is_file()
-                            or (local.parent / rel).read_bytes() != data
-                            for rel, data in files.items())
-                    else:
-                        payload = github_api_script(config, token)["content"]
-                        compile(payload.decode("utf-8-sig"), script, "exec")
-                        files = {local.name: payload}
-                        changed = local.read_bytes() != payload
-                    if changed:
-                        updates.append((script, files))
-                    else:
+                    files = choice_bulk_prepare_update(script, config, token)
+                    if files is None:
                         current.append(label)
+                    else:
+                        updates.append((script, files))
                 except Exception as exc:
                     errors.append(label + ": " + str(exc))
             self._bulk_signal.progress.emit(len(targets), len(targets), "Проверка завершена")
@@ -4972,16 +4999,16 @@ class FriendlyLauncher(QMainWindow):
         if self._editor_file_path and self.code_editor.document().isModified():
             ready = [(script, files) for script, files in ready
                      if script != self._editor_file_path]
-        info = (f"Проверено приложений: {len(updates) + len(result['current']) + len(errors)}\n"
-                f"Актуальных: {len(result['current'])}\n"
-                f"Есть обновления: {len(updates)}\n"
+        info = (f"Проверено скриптов: {len(updates) + len(result['current']) + len(errors)}\n"
+                f"Актуальны (не скачивались): {len(result['current'])}\n"
+                f"Найдены новые версии: {len(updates)}\n"
                 f"Можно обновить сейчас: {len(ready)}")
         if running:
             info += "\n\nОстанови перед обновлением: " + ", ".join(Path(s).name for s in running)
         if errors:
             info += "\n\nОшибки:\n" + "\n".join(errors[:8])
         if not ready:
-            self._github_show_result("Проверка всех обновлений завершена", "info")
+            self._github_show_result("Все актуальные скрипты оставлены без изменений", "info")
             QMessageBox.information(self, "Менеджер обновлений", info)
             return
         info += "\n\nУстановить обновления остановленных приложений?"
@@ -5006,6 +5033,9 @@ class FriendlyLauncher(QMainWindow):
             "error" if failed else "success")
         self._check_card_github_statuses(force=True)
         message = ("Обновлено: " + ", ".join(succeeded) if succeeded else "Ничего не обновлено")
+        message += f"\nУже актуальны, пропущены без загрузки: {len(result['current'])}"
+        if running:
+            message += "\nЗапущены, обновление отложено: " + ", ".join(Path(s).name for s in running)
         if failed:
             message += "\n\nОшибки:\n" + "\n".join(failed)
         QMessageBox.information(self, "Менеджер обновлений", message)
