@@ -1309,6 +1309,84 @@ def choice_card_github_check(script: str, config: dict, token: str) -> dict:
             "detail": source + f"\nСверено файлов: {len(found)}; отличается: {changed}."}
 
 
+def choice_github_primary_metadata(config: dict, token: str) -> dict:
+    """Получить SHA и размер без скачивания содержимого основного скрипта."""
+    config = github_validate_config(config)
+    remote_path = config["path"]
+    folder = remote_path.rsplit("/", 1)[0] if "/" in remote_path else ""
+    listing = choice_github_directory(config, token, folder)
+    entry = next((item for item in listing
+                  if item.get("type") == "file" and item.get("path") == remote_path), None)
+    if entry is None:
+        raise FileNotFoundError("Скрипт не найден на GitHub: " + remote_path)
+    import re
+    sha = entry.get("sha")
+    size = entry.get("size")
+    if (not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha)
+            or not isinstance(size, int) or not 0 <= size <= 8_000_000):
+        raise ValueError("Недопустимые сведения о версии скрипта на GitHub")
+    return {"sha": sha, "size": size}
+
+
+def choice_bulk_prepare_updates(targets, token: str, progress=None) -> dict:
+    """Сверить версии всех скриптов и скачать только отличающиеся файлы.
+
+    Содержимое локально актуального файла никогда не запрашивается из GitHub.
+    Каждый сбой изолирован: остальные приложения продолжают проверяться.
+    """
+    updates, current, errors = [], [], []
+    downloaded = 0
+    checked_files = 0
+    for index, (script, config) in enumerate(targets, 1):
+        label = Path(script).name
+        if progress:
+            progress(index - 1, len(targets), "Сверяю " + label)
+        try:
+            local = Path(script)
+            if not local.is_file():
+                raise FileNotFoundError("Локальный файл не найден")
+            config = github_validate_config(config)
+            if choice_bundle_root(config, script):
+                stats = {}
+                files = choice_fetch_github_bundle_incremental(
+                    config, token, script, stats=stats)
+                checked_files += stats.get("checked", 0)
+                downloaded += stats.get("downloaded", 0)
+                changed = any(
+                    not (local.parent / rel).is_file()
+                    or (local.parent / rel).read_bytes() != data
+                    for rel, data in files.items())
+            else:
+                metadata = choice_github_primary_metadata(config, token)
+                checked_files += 1
+                existing = local.read_bytes()
+                if (len(existing) == metadata["size"]
+                        and choice_git_blob_sha(existing) == metadata["sha"]):
+                    current.append(label)
+                    continue
+                remote = github_api_script(config, token)
+                downloaded += 1
+                if remote["sha"] != metadata["sha"]:
+                    raise RuntimeError(
+                        "Версия файла на GitHub изменилась во время проверки; повтори обновление")
+                payload = remote["content"]
+                if len(payload) != metadata["size"]:
+                    raise ValueError("Размер загруженного скрипта не совпадает с GitHub")
+                compile(payload.decode("utf-8-sig"), script, "exec", dont_inherit=True)
+                files = {local.name: payload}
+                changed = existing != payload
+            if changed:
+                updates.append((script, files))
+            else:
+                current.append(label)
+        except Exception as exc:
+            errors.append(label + ": " + str(exc))
+    if progress:
+        progress(len(targets), len(targets), "Сравнение версий завершено")
+    return {"updates": updates, "current": current, "errors": errors,
+            "checked_files": checked_files, "downloaded_files": downloaded}
+
+
 def choice_bundle_root(config: dict, script: str) -> str | None:
     key = (config["owner"].lower(), config["repo"].lower(), config["path"].lower())
     if Path(script).name.lower() != "notes_app.py":
