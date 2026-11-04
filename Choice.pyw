@@ -5396,7 +5396,11 @@ class FriendlyLauncher(QMainWindow):
             current = target.read_bytes()
             local_sha256 = hashlib.sha256(current).hexdigest()
             remote_sha256 = hashlib.sha256(remote["content"]).hexdigest()
-            if local_sha256 == remote_sha256:
+            companion_files = ("choice_automations.py", "choice_maintenance.py")
+            companions_present = all(
+                (root / name).is_file() and not (root / name).is_symlink()
+                for name in companion_files)
+            if local_sha256 == remote_sha256 and companions_present:
                 self._self_update_signal.finished.emit({"unchanged": True}, None)
                 return
             ast.parse(remote["content"].decode("utf-8-sig"), filename="Choice.pyw")
@@ -5452,7 +5456,12 @@ class FriendlyLauncher(QMainWindow):
             QMessageBox.warning(self, "Обновление Choice",
                 "Файл обновления или текущий Choice.pyw отсутствует. Установка отменена.")
             return
-        if hashlib.sha256(staged_file.read_bytes()).digest() == hashlib.sha256(local_file.read_bytes()).digest():
+        companions_present = all(
+            (app_folder() / name).is_file() and not (app_folder() / name).is_symlink()
+            for name in ("choice_automations.py", "choice_maintenance.py"))
+        if (hashlib.sha256(staged_file.read_bytes()).digest()
+                == hashlib.sha256(local_file.read_bytes()).digest()
+                and companions_present):
             self._set_choice_update_indicator("current")
             QMessageBox.information(self, "Обновление Choice",
                 "Установлена последняя версия Choice. Замена не требуется.")
