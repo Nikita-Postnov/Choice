@@ -2872,6 +2872,7 @@ class FriendlyLauncher(QMainWindow):
         self._uptime_timer.timeout.connect(self._update_running_uptimes)
         self._uptime_timer.start()
 
+        self._choice_automations = None
         self._create_actions()
         self._create_toolbar()
         self._create_main_ui()
@@ -2951,6 +2952,7 @@ class FriendlyLauncher(QMainWindow):
         if scripts and os.environ.get("CHOICE_SHOW_AFTER_UPDATE") != "1":
             self._tray_hide_window()
         self._run_autostart_scripts()
+        QTimer.singleShot(2000, self._choice_automation_startup)
         pending = [p for p in (self.settings.resume_after_update or [])
                    if isinstance(p, str) and p.strip() and Path(p).is_file()]
         self.settings.resume_after_update = []
@@ -3515,6 +3517,10 @@ class FriendlyLauncher(QMainWindow):
         self.action_portable_import.triggered.connect(self._choice_import)
         self.action_organize_launcher = QAction("Навести порядок в Launcher…", self)
         self.action_organize_launcher.triggered.connect(self._choice_organize_launcher)
+        self.action_choice_automations = QAction("Автоматизации…", self)
+        self.action_choice_automations.triggered.connect(self._choice_open_automations)
+        self.action_choice_cleanup = QAction("Безопасная очистка…", self)
+        self.action_choice_cleanup.triggered.connect(self._choice_open_cleanup)
 
 
         self.action_open_in_editor = QAction("Открыть в редакторе", self)
@@ -3573,6 +3579,8 @@ class FriendlyLauncher(QMainWindow):
         github_bar.addAction(self.action_portable_export)
         github_bar.addAction(self.action_portable_import)
         github_bar.addAction(self.action_organize_launcher)
+        github_bar.addAction(self.action_choice_automations)
+        github_bar.addAction(self.action_choice_cleanup)
         github_bar.addAction(self.action_configure_editor)
         github_bar.addAction(self.action_clear_output)
         github_bar.addAction(self.action_save_log)
