@@ -5473,7 +5473,7 @@ class FriendlyLauncher(QMainWindow):
             return
         cmd = [str(runner), result["helper"], "--target", result["target"],
                "--staged", result["staged"], "--pid", str(os.getpid()),
-               "--runner", str(runner)]
+               "--runner", str(runner), "--extras-dir", result["extras_dir"]]
         try:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             subprocess.Popen(cmd, cwd=str(root), creationflags=flags,
