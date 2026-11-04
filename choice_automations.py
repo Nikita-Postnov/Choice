@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 class ChoiceAutomationManager:
     def __init__(self, launcher):
         self.launcher = launcher
-        self.path = Path(launcher.app_folder() if hasattr(launcher, "app_folder") else Path(__file__).resolve().parent) / "Data" / "choice_automations.json"
+        self.path = Path(__file__).resolve().parent / "Data" / "choice_automations.json"
         self.rules = self.load()
         self.last_run = {}
         self.timer = QTimer(launcher)
@@ -26,7 +26,14 @@ class ChoiceAutomationManager:
     def load(self):
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            return data if isinstance(data, list) else []
+            if not isinstance(data, list):
+                return []
+            return [rule for rule in data[:40]
+                    if isinstance(rule, dict)
+                    and isinstance(rule.get("steps"), list)
+                    and isinstance(rule.get("name"), str)
+                    and isinstance(rule.get("id"), str)
+                    and rule.get("trigger") in ("startup", "interval")]
         except (OSError, ValueError):
             return []
 
@@ -96,7 +103,7 @@ class ChoiceAutomationManager:
     def open(self):
         window = QDialog(self.launcher)
         window.setWindowTitle("Конструктор автоматизаций")
-        window.resize(690, 450)
+        window.resize(900, 480)
         layout = QVBoxLayout(window)
         layout.addWidget(QLabel("Сценарии выполняются, пока Choice запущен. Разрешены только запуск и остановка приложений."))
         listing = QListWidget(window)
