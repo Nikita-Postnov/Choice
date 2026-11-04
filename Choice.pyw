@@ -2872,6 +2872,7 @@ class FriendlyLauncher(QMainWindow):
         self._uptime_timer.timeout.connect(self._update_running_uptimes)
         self._uptime_timer.start()
 
+        self._choice_automations = None
         self._create_actions()
         self._create_toolbar()
         self._create_main_ui()
@@ -2951,6 +2952,7 @@ class FriendlyLauncher(QMainWindow):
         if scripts and os.environ.get("CHOICE_SHOW_AFTER_UPDATE") != "1":
             self._tray_hide_window()
         self._run_autostart_scripts()
+        QTimer.singleShot(2000, self._choice_automation_startup)
         pending = [p for p in (self.settings.resume_after_update or [])
                    if isinstance(p, str) and p.strip() and Path(p).is_file()]
         self.settings.resume_after_update = []
@@ -3473,6 +3475,37 @@ class FriendlyLauncher(QMainWindow):
     # ------------------------------------------------------------
     # UI
     # ------------------------------------------------------------
+    def _choice_get_automations(self):
+        if self._choice_automations is None:
+            from choice_automations import ChoiceAutomationManager
+            self._choice_automations = ChoiceAutomationManager(self)
+        return self._choice_automations
+
+    def _choice_automation_startup(self):
+        try:
+            self._choice_get_automations().startup()
+        except Exception as exc:
+            self._append_error("Автоматизации: не удалось запустить сценарии: " + str(exc)[:200])
+
+    def _choice_open_automations(self):
+        try:
+            self._choice_get_automations().open()
+        except Exception as exc:
+            QMessageBox.warning(self, "Автоматизации",
+                "Не удалось открыть конструктор. Работа Choice не затронута.\\n"
+                + str(exc)[:300])
+            self._append_error("Автоматизации: " + str(exc)[:200])
+
+    def _choice_open_cleanup(self):
+        try:
+            from choice_maintenance import open_cleanup
+            open_cleanup(self)
+        except Exception as exc:
+            QMessageBox.warning(self, "Безопасная очистка",
+                "Не удалось открыть инструмент. Файлы не удалялись автоматически.\\n"
+                + str(exc)[:300])
+            self._append_error("Безопасная очистка: " + str(exc)[:200])
+
     def _create_actions(self) -> None:
         self.action_run = QAction("Запустить", self)
         self.action_run.setShortcut(QKeySequence("Ctrl+R"))
@@ -3515,6 +3548,10 @@ class FriendlyLauncher(QMainWindow):
         self.action_portable_import.triggered.connect(self._choice_import)
         self.action_organize_launcher = QAction("Навести порядок в Launcher…", self)
         self.action_organize_launcher.triggered.connect(self._choice_organize_launcher)
+        self.action_choice_automations = QAction("Автоматизации…", self)
+        self.action_choice_automations.triggered.connect(self._choice_open_automations)
+        self.action_choice_cleanup = QAction("Безопасная очистка…", self)
+        self.action_choice_cleanup.triggered.connect(self._choice_open_cleanup)
 
 
         self.action_open_in_editor = QAction("Открыть в редакторе", self)
@@ -3573,6 +3610,14 @@ class FriendlyLauncher(QMainWindow):
         github_bar.addAction(self.action_portable_export)
         github_bar.addAction(self.action_portable_import)
         github_bar.addAction(self.action_organize_launcher)
+        tools_button = QToolButton(self)
+        tools_button.setText("Инструменты")
+        tools_button.setPopupMode(QToolButton.InstantPopup)
+        tools_menu = QMenu(tools_button)
+        tools_menu.addAction(self.action_choice_automations)
+        tools_menu.addAction(self.action_choice_cleanup)
+        tools_button.setMenu(tools_menu)
+        github_bar.addWidget(tools_button)
         github_bar.addAction(self.action_configure_editor)
         github_bar.addAction(self.action_clear_output)
         github_bar.addAction(self.action_save_log)
@@ -5351,7 +5396,11 @@ class FriendlyLauncher(QMainWindow):
             current = target.read_bytes()
             local_sha256 = hashlib.sha256(current).hexdigest()
             remote_sha256 = hashlib.sha256(remote["content"]).hexdigest()
-            if local_sha256 == remote_sha256:
+            companion_files = ("choice_automations.py", "choice_maintenance.py")
+            companions_present = all(
+                (root / name).is_file() and not (root / name).is_symlink()
+                for name in companion_files)
+            if local_sha256 == remote_sha256 and companions_present:
                 self._self_update_signal.finished.emit({"unchanged": True}, None)
                 return
             ast.parse(remote["content"].decode("utf-8-sig"), filename="Choice.pyw")
@@ -5360,15 +5409,26 @@ class FriendlyLauncher(QMainWindow):
             helper = github_api_script(helper_cfg, token, fresh=True)["content"]
             self._self_update_signal.progress.emit(2, 2, "Загружен choice_self_update.py")
             ast.parse(helper.decode("utf-8-sig"), filename="choice_self_update.py")
+            extra_sources = {}
+            for module_name in ("choice_automations.py", "choice_maintenance.py"):
+                module_bytes = github_api_script(dict(config, path=module_name),
+                                                 token, fresh=True)["content"]
+                ast.parse(module_bytes.decode("utf-8-sig"), filename=module_name)
+                extra_sources[module_name] = module_bytes
             staging = root / "Data" / "choice_update"
             staging.mkdir(parents=True, exist_ok=True)
             staged_choice = staging / "Choice.next.pyw"
             staged_helper = staging / "choice_self_update.py"
             staged_choice.write_bytes(remote["content"])
             staged_helper.write_bytes(helper)
+            extra_dir = staging / "extras"
+            extra_dir.mkdir(parents=True, exist_ok=True)
+            for module_name, module_bytes in extra_sources.items():
+                (extra_dir / module_name).write_bytes(module_bytes)
             self._self_update_signal.finished.emit({
                 "unchanged": False, "target": str(target),
-                "staged": str(staged_choice), "helper": str(staged_helper)}, None)
+                "staged": str(staged_choice), "helper": str(staged_helper),
+                "extras_dir": str(extra_dir)}, None)
         except Exception as exc:
             self._self_update_signal.finished.emit(None, str(exc))
 
@@ -5396,7 +5456,12 @@ class FriendlyLauncher(QMainWindow):
             QMessageBox.warning(self, "Обновление Choice",
                 "Файл обновления или текущий Choice.pyw отсутствует. Установка отменена.")
             return
-        if hashlib.sha256(staged_file.read_bytes()).digest() == hashlib.sha256(local_file.read_bytes()).digest():
+        companions_present = all(
+            (app_folder() / name).is_file() and not (app_folder() / name).is_symlink()
+            for name in ("choice_automations.py", "choice_maintenance.py"))
+        if (hashlib.sha256(staged_file.read_bytes()).digest()
+                == hashlib.sha256(local_file.read_bytes()).digest()
+                and companions_present):
             self._set_choice_update_indicator("current")
             QMessageBox.information(self, "Обновление Choice",
                 "Установлена последняя версия Choice. Замена не требуется.")
@@ -5423,7 +5488,7 @@ class FriendlyLauncher(QMainWindow):
             return
         cmd = [str(runner), result["helper"], "--target", result["target"],
                "--staged", result["staged"], "--pid", str(os.getpid()),
-               "--runner", str(runner)]
+               "--runner", str(runner), "--extras-dir", result["extras_dir"]]
         try:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             subprocess.Popen(cmd, cwd=str(root), creationflags=flags,

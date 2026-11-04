@@ -56,26 +56,102 @@ def replace_with_backup(target: Path, staged: Path) -> Path:
         temporary.unlink(missing_ok=True)
     return backup
 
+EXTRA_MODULES = ("choice_automations.py", "choice_maintenance.py")
+
+
+def prepare_extras(extras_dir: Path | None, root: Path):
+    if extras_dir is None:
+        return []
+    prepared = []
+    for name in EXTRA_MODULES:
+        source = extras_dir / name
+        if source.is_symlink() or not source.is_file():
+            raise FileNotFoundError("Отсутствует модуль обновления: " + name)
+        data = source.read_bytes()
+        validate_source(data)
+        dest = root / name
+        if dest.is_symlink():
+            raise ValueError("Символические ссылки модулей не поддерживаются")
+        previous = dest.read_bytes() if dest.is_file() else None
+        prepared.append((dest, data, previous))
+    return prepared
+
+
+def install_extras(prepared):
+    installed = []
+    for target, data, old in prepared:
+        temporary = target.with_name(target.name + ".next.tmp")
+        try:
+            temporary.write_bytes(data)
+            os.replace(temporary, target)
+            installed.append((target, old))
+        finally:
+            temporary.unlink(missing_ok=True)
+    return installed
+
+
+def rollback_extras(installed):
+    for target, old in reversed(installed):
+        if old is None:
+            target.unlink(missing_ok=True)
+        else:
+            temp = target.with_name(target.name + ".rollback.tmp")
+            temp.write_bytes(old)
+            os.replace(temp, target)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", type=Path, required=True)
     parser.add_argument("--staged", type=Path, required=True)
     parser.add_argument("--pid", type=int, required=True)
     parser.add_argument("--runner", type=Path, required=True)
+    parser.add_argument("--extras-dir", type=Path)
     args = parser.parse_args()
+    root = args.target.resolve(strict=True).parent
+    try:
+        prepared = prepare_extras(args.extras_dir, root)
+        validate_source(args.staged.read_bytes())
+    except (OSError, ValueError, SyntaxError) as exc:
+        print("Проверка обновления не пройдена: " + str(exc), file=sys.stderr)
+        return 3
     if not wait_for_exit(args.pid):
         print("Choice не завершился: обновление отменено", file=sys.stderr)
         return 2
-    backup = replace_with_backup(args.target, args.staged)
+    backup = None
+    installed = []
     try:
+        backup = replace_with_backup(args.target, args.staged)
+        for target, data, old in prepared:
+            temporary = target.with_name(target.name + ".next.tmp")
+            try:
+                temporary.write_bytes(data)
+                os.replace(temporary, target)
+                installed.append((target, old))
+            finally:
+                temporary.unlink(missing_ok=True)
         environment = os.environ.copy()
         environment["CHOICE_SHOW_AFTER_UPDATE"] = "1"
         subprocess.Popen([str(args.runner), str(args.target)],
-                         cwd=str(args.target.parent), close_fds=True, env=environment)
-    except OSError:
-        shutil.copy2(backup, args.target)
-        raise
-    return 0
+                         cwd=str(root), close_fds=True, env=environment)
+        return 0
+    except Exception as exc:
+        print("Не удалось установить обновление: " + str(exc), file=sys.stderr)
+        try:
+            rollback_extras(installed)
+            if backup is not None:
+                shutil.copy2(backup, args.target)
+        except OSError as restore_error:
+            print("Ошибка отката: " + str(restore_error), file=sys.stderr)
+        try:
+            environment = os.environ.copy()
+            environment["CHOICE_SHOW_AFTER_UPDATE"] = "1"
+            subprocess.Popen([str(args.runner), str(args.target)],
+                             cwd=str(root), close_fds=True, env=environment)
+        except OSError:
+            pass
+        return 4
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
