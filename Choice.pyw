@@ -3475,6 +3475,37 @@ class FriendlyLauncher(QMainWindow):
     # ------------------------------------------------------------
     # UI
     # ------------------------------------------------------------
+    def _choice_get_automations(self):
+        if self._choice_automations is None:
+            from choice_automations import ChoiceAutomationManager
+            self._choice_automations = ChoiceAutomationManager(self)
+        return self._choice_automations
+
+    def _choice_automation_startup(self):
+        try:
+            self._choice_get_automations().startup()
+        except Exception as exc:
+            self._append_error("Автоматизации: не удалось запустить сценарии: " + str(exc)[:200])
+
+    def _choice_open_automations(self):
+        try:
+            self._choice_get_automations().open()
+        except Exception as exc:
+            QMessageBox.warning(self, "Автоматизации",
+                "Не удалось открыть конструктор. Работа Choice не затронута.\\n"
+                + str(exc)[:300])
+            self._append_error("Автоматизации: " + str(exc)[:200])
+
+    def _choice_open_cleanup(self):
+        try:
+            from choice_maintenance import open_cleanup
+            open_cleanup(self)
+        except Exception as exc:
+            QMessageBox.warning(self, "Безопасная очистка",
+                "Не удалось открыть инструмент. Файлы не удалялись автоматически.\\n"
+                + str(exc)[:300])
+            self._append_error("Безопасная очистка: " + str(exc)[:200])
+
     def _create_actions(self) -> None:
         self.action_run = QAction("Запустить", self)
         self.action_run.setShortcut(QKeySequence("Ctrl+R"))
