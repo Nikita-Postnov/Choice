@@ -5399,15 +5399,26 @@ class FriendlyLauncher(QMainWindow):
             helper = github_api_script(helper_cfg, token, fresh=True)["content"]
             self._self_update_signal.progress.emit(2, 2, "Загружен choice_self_update.py")
             ast.parse(helper.decode("utf-8-sig"), filename="choice_self_update.py")
+            extra_sources = {}
+            for module_name in ("choice_automations.py", "choice_maintenance.py"):
+                module_bytes = github_api_script(dict(config, path=module_name),
+                                                 token, fresh=True)["content"]
+                ast.parse(module_bytes.decode("utf-8-sig"), filename=module_name)
+                extra_sources[module_name] = module_bytes
             staging = root / "Data" / "choice_update"
             staging.mkdir(parents=True, exist_ok=True)
             staged_choice = staging / "Choice.next.pyw"
             staged_helper = staging / "choice_self_update.py"
             staged_choice.write_bytes(remote["content"])
             staged_helper.write_bytes(helper)
+            extra_dir = staging / "extras"
+            extra_dir.mkdir(parents=True, exist_ok=True)
+            for module_name, module_bytes in extra_sources.items():
+                (extra_dir / module_name).write_bytes(module_bytes)
             self._self_update_signal.finished.emit({
                 "unchanged": False, "target": str(target),
-                "staged": str(staged_choice), "helper": str(staged_helper)}, None)
+                "staged": str(staged_choice), "helper": str(staged_helper),
+                "extras_dir": str(extra_dir)}, None)
         except Exception as exc:
             self._self_update_signal.finished.emit(None, str(exc))
 
