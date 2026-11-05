@@ -7,6 +7,8 @@ on:
       - "choice_self_update.py"
       - "tests/test_choice_self_update.py"
       - "tests/test_choice_update_integrity.py"
+      - "choice_automations.py"
+      - "tests/test_choice_automations_targets.py"
       - ".github/workflows/choice-self-update.yml"
   pull_request:
     paths:
@@ -14,6 +16,8 @@ on:
       - "choice_self_update.py"
       - "tests/test_choice_self_update.py"
       - "tests/test_choice_update_integrity.py"
+      - "choice_automations.py"
+      - "tests/test_choice_automations_targets.py"
       - ".github/workflows/choice-self-update.yml"
 
 jobs:
@@ -30,3 +34,4 @@ jobs:
       - name: Test update integrity and recovery
         run: |
           python -m unittest discover -s tests -p 'test_choice_*update*.py' -v
+          python -m unittest discover -s tests -p 'test_choice_automations_targets.py' -v
