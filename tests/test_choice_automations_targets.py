@@ -32,14 +32,12 @@ def manager_methods():
                if isinstance(item, ast.FunctionDef) and item.name in METHODS]
     if len(methods) != len(METHODS):
         raise AssertionError("Automation manager methods changed")
-    module = ast.Module(body=[
-        ast.ClassDef(name="TestableManager", bases=[], keywords=[],
-                     body=methods, decorator_list=[])
-    ], type_ignores=[])
+    klass.body = methods
+    module = ast.Module(body=[klass], type_ignores=[])
     namespace = {"Path": Path, "QTimer": CaptureTimer}
     exec(compile(ast.fix_missing_locations(module), str(MODULE_PATH), "exec"),
          namespace)
-    return namespace["TestableManager"]
+    return namespace["ChoiceAutomationManager"]
 
 
 class AutomationTargetTests(unittest.TestCase):
