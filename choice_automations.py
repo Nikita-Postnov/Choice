@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QInputDialog,
-    QLabel, QListWidget, QMessageBox, QPushButton, QVBoxLayout, QWidget,
+    QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
 
@@ -56,10 +56,79 @@ class ChoiceAutomationManager:
             return str(path)
 
     def targets(self):
-        return {str(Path(p).resolve(strict=False)): Path(p).name
-                for p in (self.launcher.settings.home_cards or [])
-                if isinstance(p, str) and Path(p).is_file()
-                and Path(p).suffix.lower() in (".py", ".pyw")}
+        settings = self.launcher.settings
+        candidates = list(getattr(self.launcher, "all_scripts", ()) or ())
+        for field in ("home_cards", "favorites", "autostart_scripts"):
+            candidates.extend(getattr(settings, field, None) or [])
+        candidates.extend((getattr(settings, "github_scripts", None) or {}).keys())
+        root = self.path.parent.parent.resolve(strict=False)
+        internal = {root / name for name in (
+            "Choice.pyw", "choice_automations.py", "choice_maintenance.py",
+            "choice_self_update.py",
+        )}
+        available = {}
+        for value in candidates:
+            if not isinstance(value, (str, Path)) or not str(value).strip():
+                continue
+            path = Path(value)
+            if not path.is_absolute():
+                path = root / path
+            if path.suffix.lower() not in (".py", ".pyw") or path.is_symlink():
+                continue
+            try:
+                resolved = path.resolve(strict=True)
+                if resolved.is_file() and resolved not in internal:
+                    available[str(resolved)] = resolved.name
+            except (OSError, RuntimeError, ValueError):
+                continue
+        return dict(sorted(available.items(),
+                           key=lambda item: (item[1].casefold(), item[0].casefold())))
+
+    def choose_target(self, parent, targets):
+        dialog = QDialog(parent)
+        dialog.setWindowTitle("Выбор приложения для автоматизации")
+        dialog.resize(800, 510)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("Все Python-приложения из «Программы и процессы», "
+                                "включая избранные и настроенные отдельно."))
+        search = QLineEdit(dialog)
+        search.setPlaceholderText("Найти приложение по названию или пути…")
+        search.setClearButtonEnabled(True)
+        layout.addWidget(search)
+        listing = QListWidget(dialog)
+        layout.addWidget(listing)
+        counter = QLabel(dialog)
+        layout.addWidget(counter)
+        controls = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel,
+                                    dialog)
+        controls.button(QDialogButtonBox.Ok).setText("Выбрать")
+        controls.button(QDialogButtonBox.Cancel).setText("Отмена")
+        controls.accepted.connect(dialog.accept)
+        controls.rejected.connect(dialog.reject)
+        layout.addWidget(controls)
+        visible = []
+
+        def update_list():
+            query = search.text().strip().casefold()
+            visible[:] = [path for path, name in targets.items()
+                          if not query or query in name.casefold()
+                          or query in path.casefold()]
+            listing.clear()
+            for path in visible:
+                listing.addItem(f"{targets[path]} — {path}")
+            if visible:
+                listing.setCurrentRow(0)
+            controls.button(QDialogButtonBox.Ok).setEnabled(bool(visible))
+            counter.setText(f"Найдено: {len(visible)} из {len(targets)}")
+
+        search.textChanged.connect(update_list)
+        listing.itemDoubleClicked.connect(lambda _item: dialog.accept())
+        update_list()
+        search.setFocus()
+        if dialog.exec() != QDialog.Accepted:
+            return None
+        index = listing.currentRow()
+        return visible[index] if 0 <= index < len(visible) else None
 
     def execute(self, rule):
         targets = self.targets()
@@ -70,7 +139,7 @@ class ChoiceAutomationManager:
                 continue
             path = self.script_path(step.get("script", ""))
             if path not in targets:
-                self.launcher._append_error("Автоматизация: файл не найден в «Мои приложения»")
+                self.launcher._append_error("Автоматизация: файл отсутствует в списке программ Choice")
                 continue
             action = step.get("action")
             if action == "start":
@@ -155,18 +224,27 @@ class ChoiceAutomationManager:
         def step_add():
             rule = current()
             targets = self.targets()
-            if not rule or not targets or len(rule.get("steps", [])) >= 12:
-                QMessageBox.information(window, "Автоматизация", "Выбери сценарий и добавь приложения на главную (не более 12 шагов).")
+            if not rule:
+                QMessageBox.information(window, "Автоматизация", "Сначала выбери сценарий.")
                 return
-            action, ok = QInputDialog.getItem(window, "Шаг", "Действие:", ["Запустить", "Остановить"], 0, False)
+            if not targets:
+                QMessageBox.information(window, "Автоматизация",
+                    "Приложения не найдены. Проверь папку скриптов на вкладке «Программы и процессы» "
+                    "и нажми «Пересканировать».")
+                return
+            if len(rule.get("steps", [])) >= 12:
+                QMessageBox.information(window, "Автоматизация",
+                    "В одном сценарии допускается не более 12 шагов.")
+                return
+            action, ok = QInputDialog.getItem(window, "Шаг", "Действие:",
+                                              ["Запустить", "Остановить"], 0, False)
             if not ok:
                 return
-            paths = list(targets)
-            options = [f"{targets[p]} — {p}" for p in paths]
-            selected, ok = QInputDialog.getItem(window, "Шаг", "Приложение:", options, 0, False)
-            if ok:
-                rule.setdefault("steps", []).append({"action": "start" if action == "Запустить" else "stop",
-                    "script": self.stored_path(paths[options.index(selected)])})
+            selected_path = self.choose_target(window, targets)
+            if selected_path:
+                rule.setdefault("steps", []).append({
+                    "action": "start" if action == "Запустить" else "stop",
+                    "script": self.stored_path(selected_path)})
                 self.save()
                 refresh()
 
