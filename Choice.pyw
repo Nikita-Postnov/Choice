@@ -147,6 +147,30 @@ CHOICE_UPDATE_SOURCE = {
 CHOICE_UPDATE_CHECK_INTERVAL_MS = 2 * 60 * 1000
 CHOICE_CARD_CHECK_INTERVAL_MS = 5 * 60 * 1000
 CHOICE_UPDATE_FOCUS_MIN_SECONDS = 30
+CHOICE_REQUIRED_MODULES = ("choice_automations.py", "choice_maintenance.py")
+
+
+def choice_fetch_required_modules(config: dict, token: str) -> dict[str, bytes]:
+    """Получить обязательные файлы Choice с проверкой синтаксиса."""
+    modules = {}
+    for name in CHOICE_REQUIRED_MODULES:
+        content = github_api_script(dict(config, path=name), token, fresh=True)["content"]
+        ast.parse(content.decode("utf-8-sig"), filename=name)
+        modules[name] = content
+    return modules
+
+
+def choice_module_differences(root: Path, remote_modules: dict[str, bytes]) -> tuple[str, ...]:
+    """Сравнить обязательные файлы; никогда не следовать по ссылкам при замене."""
+    changed = []
+    for name in CHOICE_REQUIRED_MODULES:
+        path = root / name
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError("Небезопасный путь модуля Choice: " + name)
+        if not path.is_file() or path.read_bytes() != remote_modules[name]:
+            changed.append(name)
+    return tuple(changed)
+
 
 def control_dir(root: Path) -> Path:
     return Path(root) / "Data" / "Choice" / "control"
@@ -4000,13 +4024,17 @@ class FriendlyLauncher(QMainWindow):
             target = app_folder() / "Choice.pyw"
             if not target.is_file():
                 raise FileNotFoundError("Локальный файл Choice.pyw не найден")
-            remote = github_api_script(CHOICE_UPDATE_SOURCE, choice_token_read(), fresh=True)
+            token = choice_token_read()
+            remote = github_api_script(CHOICE_UPDATE_SOURCE, token, fresh=True)
             local_hash = hashlib.sha256(target.read_bytes()).hexdigest()
             remote_hash = hashlib.sha256(remote["content"]).hexdigest()
-            available = local_hash != remote_hash
+            changed_modules = choice_module_differences(
+                target.parent, choice_fetch_required_modules(CHOICE_UPDATE_SOURCE, token))
+            available = local_hash != remote_hash or bool(changed_modules)
             self._choice_check_signal.finished.emit({
                 "available": available, "local_sha256": local_hash,
-                "remote_sha256": remote_hash, "remote_blob_sha": remote["sha"]}, None)
+                "remote_sha256": remote_hash, "remote_blob_sha": remote["sha"],
+                "changed_modules": changed_modules}, None)
         except Exception as exc:
             self._choice_check_signal.finished.emit(None, str(exc))
 
@@ -4018,16 +4046,21 @@ class FriendlyLauncher(QMainWindow):
         if problem:
             self._set_choice_update_indicator("error", str(problem))
             return
+        modules = result.get("changed_modules", ())
+        modules_detail = ("Отсутствуют или устарели: " + ", ".join(modules)
+                          if modules else "Обязательные модули: актуальны")
         self._set_choice_update_indicator(
             "available" if result["available"] else "current",
             "Локальный SHA-256: " + result["local_sha256"] + "\n"
             "GitHub SHA-256: " + result["remote_sha256"] + "\n"
-            "GitHub blob: " + result["remote_blob_sha"]
+            "GitHub blob: " + result["remote_blob_sha"] + "\n"
+            + modules_detail
         )
         self._append_output(
             "> Choice GitHub: local=" + result["local_sha256"][:16]
             + " remote=" + result["remote_sha256"][:16]
-            + (" (отличаются)" if result["available"] else " (совпадают)"))
+            + (" (отличаются)" if result["available"] else " (совпадают)")
+            + ("; " + modules_detail if modules else ""))
 
     def _apply_selection_contrast(self) -> None:
         selection_background = QColor(NP["select"])
@@ -5393,29 +5426,21 @@ class FriendlyLauncher(QMainWindow):
             config = CHOICE_UPDATE_SOURCE
             self._self_update_signal.progress.emit(0, 0, "Подключение к GitHub: Choice.pyw")
             remote = github_api_script(config, token, fresh=True)
-            self._self_update_signal.progress.emit(1, 1, "Загружен Choice.pyw")
+            self._self_update_signal.progress.emit(1, 3, "Загружен Choice.pyw")
             current = target.read_bytes()
             local_sha256 = hashlib.sha256(current).hexdigest()
             remote_sha256 = hashlib.sha256(remote["content"]).hexdigest()
-            companion_files = ("choice_automations.py", "choice_maintenance.py")
-            companions_present = all(
-                (root / name).is_file() and not (root / name).is_symlink()
-                for name in companion_files)
-            if local_sha256 == remote_sha256 and companions_present:
+            self._self_update_signal.progress.emit(1, 3, "Проверяю обязательные модули Choice…")
+            extra_sources = choice_fetch_required_modules(config, token)
+            changed_modules = choice_module_differences(root, extra_sources)
+            if local_sha256 == remote_sha256 and not changed_modules:
                 self._self_update_signal.finished.emit({"unchanged": True}, None)
                 return
             ast.parse(remote["content"].decode("utf-8-sig"), filename="Choice.pyw")
             helper_cfg = dict(config, path="choice_self_update.py")
-            self._self_update_signal.progress.emit(1, 2, "Получаю помощник обновления…")
+            self._self_update_signal.progress.emit(2, 3, "Получаю помощник обновления…")
             helper = github_api_script(helper_cfg, token, fresh=True)["content"]
-            self._self_update_signal.progress.emit(2, 2, "Загружен choice_self_update.py")
             ast.parse(helper.decode("utf-8-sig"), filename="choice_self_update.py")
-            extra_sources = {}
-            for module_name in ("choice_automations.py", "choice_maintenance.py"):
-                module_bytes = github_api_script(dict(config, path=module_name),
-                                                 token, fresh=True)["content"]
-                ast.parse(module_bytes.decode("utf-8-sig"), filename=module_name)
-                extra_sources[module_name] = module_bytes
             staging = root / "Data" / "choice_update"
             staging.mkdir(parents=True, exist_ok=True)
             staged_choice = staging / "Choice.next.pyw"
@@ -5426,10 +5451,11 @@ class FriendlyLauncher(QMainWindow):
             extra_dir.mkdir(parents=True, exist_ok=True)
             for module_name, module_bytes in extra_sources.items():
                 (extra_dir / module_name).write_bytes(module_bytes)
+            self._self_update_signal.progress.emit(3, 3, "Проверка файлов завершена")
             self._self_update_signal.finished.emit({
                 "unchanged": False, "target": str(target),
                 "staged": str(staged_choice), "helper": str(staged_helper),
-                "extras_dir": str(extra_dir)}, None)
+                "extras_dir": str(extra_dir), "changed_modules": changed_modules}, None)
         except Exception as exc:
             self._self_update_signal.finished.emit(None, str(exc))
 
@@ -5457,12 +5483,20 @@ class FriendlyLauncher(QMainWindow):
             QMessageBox.warning(self, "Обновление Choice",
                 "Файл обновления или текущий Choice.pyw отсутствует. Установка отменена.")
             return
-        companions_present = all(
-            (app_folder() / name).is_file() and not (app_folder() / name).is_symlink()
-            for name in ("choice_automations.py", "choice_maintenance.py"))
+        try:
+            staged_extras = Path(result["extras_dir"])
+            changed_modules = choice_module_differences(
+                app_folder(),
+                {name: (staged_extras / name).read_bytes()
+                 for name in CHOICE_REQUIRED_MODULES})
+        except (OSError, ValueError, KeyError) as exc:
+            self._set_choice_update_indicator("error", str(exc))
+            QMessageBox.warning(self, "Обновление Choice",
+                "Не удалось проверить обязательные модули: " + str(exc))
+            return
         if (hashlib.sha256(staged_file.read_bytes()).digest()
                 == hashlib.sha256(local_file.read_bytes()).digest()
-                and companions_present):
+                and not changed_modules):
             self._set_choice_update_indicator("current")
             QMessageBox.information(self, "Обновление Choice",
                 "Установлена последняя версия Choice. Замена не требуется.")
@@ -5470,10 +5504,10 @@ class FriendlyLauncher(QMainWindow):
         self._set_choice_update_indicator("available")
         answer = QMessageBox.question(
             self, "Обновление Choice",
-            "Доступна новая версия Choice.\n\n"
+            "Обнаружены обновления или отсутствующие модули Choice.\n\n"
             "Запущенные через Choice программы будут завершены и запущены вновь "
             "по настройкам автозапуска.\n"
-            "Перед заменой Choice.pyw будет создана резервная копия.\n\n"
+            "Основной файл резервируется при замене; дополнительные модули откатываются при сбое.\n\n"
             "Установить обновление и перезапустить Choice?",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
         if answer != QMessageBox.Yes:

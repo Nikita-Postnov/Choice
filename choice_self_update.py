@@ -72,8 +72,11 @@ def prepare_extras(extras_dir: Path | None, root: Path):
         dest = root / name
         if dest.is_symlink():
             raise ValueError("Символические ссылки модулей не поддерживаются")
+        if dest.exists() and not dest.is_file():
+            raise ValueError("Недопустимый путь обязательного модуля: " + name)
         previous = dest.read_bytes() if dest.is_file() else None
-        prepared.append((dest, data, previous))
+        if previous != data:
+            prepared.append((dest, data, previous))
     return prepared
 
 
@@ -121,7 +124,8 @@ def main() -> int:
     backup = None
     installed = []
     try:
-        backup = replace_with_backup(args.target, args.staged)
+        if args.target.read_bytes() != args.staged.read_bytes():
+            backup = replace_with_backup(args.target, args.staged)
         for target, data, old in prepared:
             temporary = target.with_name(target.name + ".next.tmp")
             try:
