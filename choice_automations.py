@@ -60,7 +60,9 @@ class ChoiceAutomationManager:
         candidates = list(getattr(self.launcher, "all_scripts", ()) or ())
         for field in ("home_cards", "favorites", "autostart_scripts"):
             candidates.extend(getattr(settings, field, None) or [])
-        candidates.extend((getattr(settings, "github_scripts", None) or {}).keys())
+        github_scripts = getattr(settings, "github_scripts", None)
+        if isinstance(github_scripts, dict):
+            candidates.extend(github_scripts.keys())
         root = self.path.parent.parent.resolve(strict=False)
         internal = {root / name for name in (
             "Choice.pyw", "choice_automations.py", "choice_maintenance.py",
@@ -70,12 +72,12 @@ class ChoiceAutomationManager:
         for value in candidates:
             if not isinstance(value, (str, Path)) or not str(value).strip():
                 continue
-            path = Path(value)
-            if not path.is_absolute():
-                path = root / path
-            if path.suffix.lower() not in (".py", ".pyw") or path.is_symlink():
-                continue
             try:
+                path = Path(value)
+                if not path.is_absolute():
+                    path = root / path
+                if path.suffix.lower() not in (".py", ".pyw") or path.is_symlink():
+                    continue
                 resolved = path.resolve(strict=True)
                 if resolved.is_file() and resolved not in internal:
                     available[str(resolved)] = resolved.name
