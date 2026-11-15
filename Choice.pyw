@@ -1246,11 +1246,24 @@ def github_api_script(config: dict, token: str, *, updated: bytes | None = None,
 #НП: Описываем многомодульные приложения явно: чужой каталог из GitHub не обновляем.
 CHOICE_GITHUB_BUNDLES = {
     ("nikita-postnov", "code", "other_dev/notes_app.py"): "Other_dev/noteapp",
+    ("nikita-postnov", "code", "other_dev/punto_like_work_safe.py"): "Other_dev/NP_Punto_Browser",
 }
+
+def choice_bundle_required_files(root: str) -> tuple[str, ...]:
+    folder = root.rsplit("/", 1)[-1]
+    if folder == "noteapp":
+        return ("noteapp/__init__.py", "noteapp/app/__init__.py")
+    if folder == "NP_Punto_Browser":
+        return tuple("NP_Punto_Browser/" + name for name in (
+            "content.js", "layout_core.js", "manifest.json",
+            "options.js", "options.html", "README.md",
+        ))
+    raise ValueError("Неизвестный пакет приложений")
 CHOICE_BUNDLE_MAX_FILES = 100
 CHOICE_BUNDLE_MAX_TOTAL = 16_000_000
 CHOICE_BUNDLE_MAX_FILE = 8_000_000
-CHOICE_BUNDLE_ALLOWED = {".py", ".pyw", ".json", ".toml", ".txt", ".ico", ".png", ".svg"}
+CHOICE_BUNDLE_ALLOWED = {".py", ".pyw", ".json", ".toml", ".txt", ".ico", ".png", ".svg",
+                         ".js", ".html", ".md"}
 
 
 def choice_known_github_source(script: str) -> dict | None:
@@ -1303,7 +1316,7 @@ def choice_card_github_check(script: str, config: dict, token: str) -> dict:
             remote_path = entry.get("path")
             if not isinstance(remote_path, str) or not remote_path.startswith(root + "/"):
                 raise ValueError("Некорректный путь файла на GitHub")
-            relative = "noteapp/" + remote_path[len(root) + 1:]
+            relative = root.rsplit("/", 1)[-1] + "/" + remote_path[len(root) + 1:]
             if entry.get("type") == "dir":
                 choice_bundle_relative_path(relative + "/__init__.py")
                 pending.append(remote_path)
@@ -1316,9 +1329,9 @@ def choice_card_github_check(script: str, config: dict, token: str) -> dict:
                 raise ValueError("Неподдерживаемый тип файла пакета")
             if len(found) + len(pending) > CHOICE_BUNDLE_MAX_FILES:
                 raise ValueError("Превышено количество файлов пакета")
-    for required in ("noteapp/__init__.py", "noteapp/app/__init__.py"):
+    for required in choice_bundle_required_files(root):
         if required not in found:
-            raise ValueError("Неполный пакет Notes: " + required)
+            raise ValueError("Неполный пакет приложения: " + required)
     import re
     total = 0
     changed = 0
@@ -1375,7 +1388,7 @@ def choice_bulk_prepare_update(script: str, config: dict, token: str) -> dict[st
 
 def choice_bundle_root(config: dict, script: str) -> str | None:
     key = (config["owner"].lower(), config["repo"].lower(), config["path"].lower())
-    if Path(script).name.lower() != "notes_app.py":
+    if Path(script).name.casefold() != config["path"].rsplit("/", 1)[-1].casefold():
         return None
     return CHOICE_GITHUB_BUNDLES.get(key)
 
@@ -1389,7 +1402,7 @@ def choice_bundle_relative_path(value: str) -> Path:
     parts = parsed.parts
     if (not parts or parsed.is_absolute() or len(parts) > 8
             or any(part in (".", "..") or part.startswith(".") for part in parts)
-            or parts[0].lower() != "noteapp"
+            or parts[0].casefold() not in ("noteapp", "np_punto_browser")
             or any(part.lower() in ("data", "notes", "runtime", "__pycache__", ".git") for part in parts[:-1])
             or parsed.suffix.lower() not in CHOICE_BUNDLE_ALLOWED):
         raise ValueError("Небезопасный путь файла пакета: " + value)
@@ -1476,7 +1489,7 @@ def choice_fetch_github_bundle(config: dict, token: str, script: str,
     pending = [root]
     found: dict[str, str] = {}
     if progress:
-        progress(0, 0, "Получаю список модулей noteapp…")
+        progress(0, 0, "Получаю список файлов приложения…")
     while pending:
         directory = pending.pop()
         if directory != root and not directory.startswith(root + "/"):
@@ -1489,7 +1502,7 @@ def choice_fetch_github_bundle(config: dict, token: str, script: str,
             remote = entry.get("path")
             if not isinstance(remote, str) or not remote.startswith(root + "/"):
                 raise ValueError("GitHub вернул путь за пределами пакета")
-            relative = "noteapp/" + remote[len(root) + 1:]
+            relative = root.rsplit("/", 1)[-1] + "/" + remote[len(root) + 1:]
             if entry.get("type") == "dir":
                 choice_bundle_relative_path(relative + "/__init__.py")
                 pending.append(remote)
@@ -1504,9 +1517,9 @@ def choice_fetch_github_bundle(config: dict, token: str, script: str,
                 raise ValueError("Неподдерживаемый тип файла внутри приложения")
             if len(found) + len(pending) > CHOICE_BUNDLE_MAX_FILES:
                 raise ValueError("Слишком много файлов в пакете")
-    for required in ("noteapp/__init__.py", "noteapp/app/__init__.py"):
+    for required in choice_bundle_required_files(root):
         if required not in found:
-            raise ValueError("Неполный пакет заметок на GitHub: " + required)
+            raise ValueError("Неполный пакет приложения на GitHub: " + required)
     files = {Path(script).name: primary}
     count = 1
     total_count = len(found) + 1
@@ -1560,7 +1573,7 @@ def choice_fetch_github_bundle_incremental(config: dict, token: str, script: str
          if entry.get("path") == main_remote and entry.get("type") == "file"),
         None)
     if main_entry is None:
-        raise FileNotFoundError("Основной файл заметок отсутствует на GitHub")
+        raise FileNotFoundError("Основной файл приложения отсутствует на GitHub")
 
     found = {}
     sizes = {}
@@ -1592,7 +1605,7 @@ def choice_fetch_github_bundle_incremental(config: dict, token: str, script: str
             remote = entry.get("path")
             if not isinstance(remote, str) or not remote.startswith(root + "/"):
                 raise ValueError("GitHub вернул путь за пределами пакета")
-            relative = "noteapp/" + remote[len(root) + 1:]
+            relative = root.rsplit("/", 1)[-1] + "/" + remote[len(root) + 1:]
             if entry.get("type") == "dir":
                 choice_bundle_relative_path(relative + "/__init__.py")
                 pending.append(remote)
@@ -1604,9 +1617,9 @@ def choice_fetch_github_bundle_incremental(config: dict, token: str, script: str
             if len(found) + len(pending) > CHOICE_BUNDLE_MAX_FILES:
                 raise ValueError("Слишком много файлов в пакете")
 
-    for required in ("noteapp/__init__.py", "noteapp/app/__init__.py"):
+    for required in choice_bundle_required_files(root):
         if required not in found:
-            raise ValueError("Неполный пакет заметок на GitHub: " + required)
+            raise ValueError("Неполный пакет приложения на GitHub: " + required)
     if sum(sizes.values()) > CHOICE_BUNDLE_MAX_TOTAL:
         raise ValueError("Размер пакета превышает безопасный лимит")
 
