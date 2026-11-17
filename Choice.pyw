@@ -2842,6 +2842,8 @@ class FriendlyLauncher(QMainWindow):
         self._native_hotkey_filter = None
         self._github_token = ""
         self._github_busy = False
+        self._github_pending_update = None
+        self._github_stop_wait_checks = 0
         self._github_signal = ChoiceGitHubSignal(self)
         self._github_signal.finished.connect(self._github_finished)
         self._github_signal.progress.connect(self._github_progress_update)
@@ -4365,7 +4367,8 @@ class FriendlyLauncher(QMainWindow):
         github_pull = github_menu.addAction("↓ Обновить скрипт с GitHub")
         github_push = github_menu.addAction("↑ Отправить скрипт на GitHub")
         github_settings = github_menu.addAction("Настроить GitHub")
-        github_pull.setEnabled(exists and not running and not self._github_busy)
+        github_pull.setEnabled(exists and not self._github_busy and not self._bulk_busy
+                               and not self._self_update_busy)
         github_push.setEnabled(exists and not self._github_busy)
         github_settings.setEnabled(exists)
 
@@ -5802,10 +5805,6 @@ class FriendlyLauncher(QMainWindow):
                     QMessageBox.Yes | QMessageBox.No,
                     QMessageBox.No) != QMessageBox.Yes:
                 return
-        else:
-            if self._is_same_script_running(script):
-                QMessageBox.warning(self, "GitHub", "Останови запущенный скрипт перед обновлением файла.")
-                return
         self._github_busy = True
         self._github_show_result("Проверяю " + Path(script).name + "…", "info")
         self._github_progress_begin("Соединяюсь с GitHub…")
@@ -5918,12 +5917,15 @@ class FriendlyLauncher(QMainWindow):
                             + Path(script).name + " и пакет noteapp\n"
                             + "Всего файлов: " + str(len(bundle)) + "\n"
                             + "Будут заменены или добавлены: " + str(changed_count)
-                            + "\n\nПриложение должно быть остановлено.\n"
+                            + "\n\nЕсли приложение работает, Choice остановит его и снова запустит после обновления.\n"
+                            + "Сохрани изменения в приложении до подтверждения.\n"
                             + "Choice проверит файлы, сделает резервную копию и при ошибке выполнит откат.\n"
                             + "Личные заметки и настройки не удаляются.")
             else:
                 question = ("Заменить локальный файл версией из GitHub?\n\n" + script
-                            + "\n\nПеред заменой Choice создаст резервную копию.")
+                            + "\n\nЕсли скрипт запущен, Choice остановит его и снова запустит после обновления.\n"
+                            + "Сохрани несохранённые данные до подтверждения.\n"
+                            "Перед заменой Choice создаст резервную копию.")
             if QMessageBox.question(self, "Обновление с GitHub", question,
                                     QMessageBox.Yes | QMessageBox.No,
                                     QMessageBox.Yes) != QMessageBox.Yes:
@@ -5931,12 +5933,78 @@ class FriendlyLauncher(QMainWindow):
                     Path(script).name + ": обновление отменено; локальные файлы не изменены.",
                     "info")
                 return
-            path = Path(script)
             if self._is_same_script_running(script):
-                self._github_show_result(
-                    Path(script).name + ": останови приложение перед установкой.", "error")
-                QMessageBox.warning(self, "GitHub", "Сначала останови выполняющийся скрипт.")
+                ids = self._run_ids_for_script(script)
+                if not ids:
+                    self._github_show_result(
+                        Path(script).name + ": процесс не найден для остановки.", "error")
+                    QMessageBox.warning(self, "GitHub",
+                                        "Choice не смог определить процесс для безопасного обновления.")
+                    return
+                self._github_busy = True
+                self._github_pending_update = result
+                self._github_stop_wait_checks = 0
+                self.action_github_pull.setEnabled(False)
+                self.action_github_push.setEnabled(False)
+                self._github_progress_begin("Останавливаю " + Path(script).name + "…")
+                self._append_output("> GitHub: автоматически останавливаю " + Path(script).name)
+                self._stop_run_ids(ids)
+                # Даём завершиться и дочерним процессам после штатного таймера остановки.
+                QTimer.singleShot(2800, self._github_install_pending)
                 return
+            self._github_install_ready(result)
+            return
+        else:
+            commit = result.get("commit") or "не указан"
+            self._append_output("> GitHub: отправлено. Коммит: " + commit)
+            self._github_show_result(Path(script).name + ": отправлено в GitHub. Коммит: " + commit)
+            self._check_card_github_statuses(force=True)
+            QMessageBox.information(self, "GitHub", "Скрипт отправлен.\nКоммит: " + commit)
+        self.statusBar().showMessage("GitHub: операция завершена", 5000)
+
+    def _github_install_pending(self) -> None:
+        """Ожидает завершения обновляемого процесса перед заменой файлов."""
+        result = self._github_pending_update
+        if result is None:
+            return
+        script = result["script"]
+        if self._allow_quit:
+            self._github_pending_update = None
+            self._github_busy = False
+            self._github_progress_end()
+            return
+        if self._is_same_script_running(script):
+            self._github_stop_wait_checks += 1
+            if self._github_stop_wait_checks < 40:
+                QTimer.singleShot(400, self._github_install_pending)
+                return
+            self._github_pending_update = None
+            self._github_busy = False
+            self._github_progress_end()
+            self._update_toolbar_selection()
+            message = Path(script).name + ": процесс не завершился, файлы не заменены."
+            self._github_show_result(message, "error")
+            QMessageBox.warning(self, "GitHub · обновление отменено", message)
+            return
+        self._github_pending_update = None
+        self._github_progress_end()
+        try:
+            self._github_install_ready(result, restart=True)
+        finally:
+            self._github_busy = False
+            self._update_toolbar_selection()
+
+    def _github_install_ready(self, result: dict, *, restart: bool = False) -> None:
+        """Устанавливает загруженные файлы и восстанавливает прежний запуск."""
+        script = result["script"]
+        path = Path(script)
+        bundle = result.get("bundle")
+        if self._is_same_script_running(script):
+            message = path.name + ": процесс не завершился, файлы не заменены."
+            self._github_show_result(message, "error")
+            QMessageBox.warning(self, "GitHub", message)
+            return
+        try:
             import tempfile
             try:
                 if bundle:
@@ -5990,13 +6058,15 @@ class FriendlyLauncher(QMainWindow):
                 self._github_show_result(
                     Path(script).name + ": ошибка установки — " + str(exc), "error")
                 QMessageBox.warning(self, "GitHub", "Не удалось обновить файл: " + str(exc))
-        else:
-            commit = result.get("commit") or "не указан"
-            self._append_output("> GitHub: отправлено. Коммит: " + commit)
-            self._github_show_result(Path(script).name + ": отправлено в GitHub. Коммит: " + commit)
-            self._check_card_github_statuses(force=True)
-            QMessageBox.information(self, "GitHub", "Скрипт отправлен.\nКоммит: " + commit)
-        self.statusBar().showMessage("GitHub: операция завершена", 5000)
+        finally:
+            if restart and not self._allow_quit:
+                try:
+                    self._append_output("> GitHub: запускаю обратно " + path.name)
+                    self._start_script_direct(script, clear_output=False)
+                except Exception as exc:
+                    self._append_error("! GitHub: не удалось перезапустить " + path.name + ": " + str(exc))
+                    QMessageBox.warning(self, "GitHub",
+                                        "Приложение обновлено, но повторный запуск не удался: " + str(exc))
 
     # ------------------------------------------------------------
     # Иконки скриптов
