@@ -6,6 +6,8 @@ on:
       - Choice.pyw
       - tests/test_choice_bundle_update.py
       - tests/test_choice_update_all.py
+      - tests/test_choice_auto_stop_update.py
+      - tests/test_home_card_context_menu.py
       - .github/workflows/github-bundle-update.yml
   push:
     branches: [main]
@@ -13,6 +15,8 @@ on:
       - Choice.pyw
       - tests/test_choice_bundle_update.py
       - tests/test_choice_update_all.py
+      - tests/test_choice_auto_stop_update.py
+      - tests/test_home_card_context_menu.py
       - .github/workflows/github-bundle-update.yml
 
 jobs:
@@ -36,4 +40,4 @@ jobs:
         if: runner.os == 'Windows'
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m unittest -v tests.test_choice_bundle_update.BundleFilesTests tests.test_choice_update_all
+        run: python -m unittest -v tests.test_choice_bundle_update.BundleFilesTests tests.test_choice_update_all tests.test_choice_auto_stop_update tests.test_home_card_context_menu

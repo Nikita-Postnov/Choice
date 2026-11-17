@@ -152,6 +152,20 @@ class HomeCardContextMenuTests(unittest.TestCase):
             stop.assert_called_once_with([2])
             self.assertFalse(menu.find_actions("▶ Запустить")[0].isEnabled())
 
+    def test_running_card_allows_update_from_github_without_manual_stop(self):
+        class Running:
+            def state(self):
+                return choice.QProcess.Running
+
+        self.window.proc_info = {1: {"script": str(self.one)}}
+        self.window.processes = {1: Running()}
+        menu = self.open_menu(self.one)
+        action = menu.find_actions("↓ Обновить скрипт с GitHub")[0]
+        self.assertTrue(action.isEnabled())
+        with patch.object(self.window, "_github_start") as github:
+            self.open_menu(self.one, "↓ Обновить скрипт с GitHub")
+        github.assert_called_once_with("pull")
+
     def test_restart_targets_own_process_and_uses_existing_async_restart(self):
         class Running:
             def state(self):
