@@ -145,6 +145,16 @@ class AutoStopSingleUpdateTests(unittest.TestCase):
         self.assertEqual(len(backups), 1)
         self.assertEqual(backups[0].read_bytes(), b"print('original')\n")
 
+    def test_bundle_install_uses_transaction_and_restarts_once(self):
+        app = launcher()
+        bundle = {"example.py": b"print('bundle')\\n", "modules/__init__.py": b""}
+        result = {**self.result, "bundle": bundle, "stats": {"checked": 2, "downloaded": 2}}
+        with patch.object(choice, "choice_install_github_bundle",
+                          return_value=(self.script.parent / "backup", 2)) as install:
+            choice.FriendlyLauncher._github_install_ready(app, result, restart=True)
+        install.assert_called_once_with(str(self.script), bundle)
+        app._start_script_direct.assert_called_once_with(str(self.script), clear_output=False)
+
     def test_install_error_restarts_previous_version(self):
         app = launcher()
         with patch.object(choice.os, "replace", side_effect=OSError("locked")), \
