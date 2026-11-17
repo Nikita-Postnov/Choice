@@ -6022,13 +6022,14 @@ class FriendlyLauncher(QMainWindow):
                         f"{path.name}: проверено {checked} файлов, скачано {downloaded}, "
                         f"обновлено {changed}. Обновление установлено.")
                     self._check_card_github_statuses(force=True)
-                    QMessageBox.information(
-                        self, "GitHub", "Приложение обновлено целиком.\n"
-                        + "Проверено файлов: " + str(checked)
-                        + "\nСкачано файлов: " + str(downloaded)
-                        + "\nОбновлено файлов: " + str(changed)
-                        + "\nРезервная копия: " + str(backup)
-                        + "\n\nМожно запускать приложение.")
+                    if not restart:
+                        QMessageBox.information(
+                            self, "GitHub", "Приложение обновлено целиком.\n"
+                            + "Проверено файлов: " + str(checked)
+                            + "\nСкачано файлов: " + str(downloaded)
+                            + "\nОбновлено файлов: " + str(changed)
+                            + "\nРезервная копия: " + str(backup)
+                            + "\n\nМожно запускать приложение.")
                     self.statusBar().showMessage("GitHub: пакет обновлён", 5000)
                     return
                 backup_dir = path.parent / ".choice_backups"
@@ -6052,7 +6053,8 @@ class FriendlyLauncher(QMainWindow):
                 self._update_script_preview()
                 self._github_show_result(path.name + ": файл обновлён из GitHub.")
                 self._check_card_github_statuses(force=True)
-                QMessageBox.information(self, "GitHub", "Скрипт обновлён.\nРезервная копия:\n" + str(backup))
+                if not restart:
+                    QMessageBox.information(self, "GitHub", "Скрипт обновлён.\nРезервная копия:\n" + str(backup))
             except Exception as exc:
                 self._append_error("! GitHub: " + str(exc))
                 self._github_show_result(
@@ -6066,7 +6068,7 @@ class FriendlyLauncher(QMainWindow):
                 except Exception as exc:
                     self._append_error("! GitHub: не удалось перезапустить " + path.name + ": " + str(exc))
                     QMessageBox.warning(self, "GitHub",
-                                        "Приложение обновлено, но повторный запуск не удался: " + str(exc))
+                                        "Повторный запуск приложения не удался: " + str(exc))
 
     # ------------------------------------------------------------
     # Иконки скриптов
