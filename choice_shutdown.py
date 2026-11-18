@@ -409,8 +409,13 @@ class ChoiceShutdownManager:
             return
         self.phase = "stopping"
         if self.cancel_button is not None:
-            self.cancel_button.setEnabled(False)
-            self.cancel_button.setText("Остановка скриптов…")
+            try:
+                self.cancel_button.clicked.disconnect()
+            except Exception:
+                pass
+            self.cancel_button.setEnabled(True)
+            self.cancel_button.setText("Отменить выключение")
+            self.cancel_button.clicked.connect(lambda: self._cancel_after_stopping())
         self._observe_families()
         self.pending = []
         active_ids = set()
