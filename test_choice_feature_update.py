@@ -10,7 +10,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "Choice.pyw"
 HELPER = ROOT / "choice_self_update.py"
-MODULES = ("choice_automations.py", "choice_maintenance.py")
+MODULES = ("choice_automations.py", "choice_maintenance.py", "choice_shutdown.py")
 
 
 def helper_module():
@@ -48,6 +48,8 @@ class ChoiceFeatureUpdateTests(unittest.TestCase):
         self.assertNotIn("from choice_automations import ChoiceAutomationManager\nfrom", source)
         self.assertIn("def _choice_get_automations(self)", source)
         self.assertIn("def _choice_open_cleanup(self)", source)
+        self.assertIn("def _choice_get_shutdown(self)", source)
+        self.assertIn("def _choice_open_shutdown(self)", source)
         self.assertIn("extras_dir", source)
 
     def test_modules_are_installed_before_relaunch(self):
