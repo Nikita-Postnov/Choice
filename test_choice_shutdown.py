@@ -1,0 +1,139 @@
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from PySide6.QtCore import QProcess
+
+from choice_shutdown import ChoiceShutdownManager
+
+
+class FakeProcess:
+    def __init__(self, state=QProcess.Running, pid=123):
+        self.current_state = state
+        self.pid = pid
+        self.writes = []
+        self.terminated = False
+        self.killed = False
+
+    def state(self):
+        return self.current_state
+
+    def processId(self):
+        return self.pid
+
+    def write(self, data):
+        self.writes.append(data)
+
+    def terminate(self):
+        self.terminated = True
+
+    def kill(self):
+        self.killed = True
+        self.current_state = QProcess.NotRunning
+
+
+class FakeLauncher:
+    def __init__(self, processes):
+        self.processes = processes
+        self.proc_info = {
+            rid: {"script": f"C:/Choice/{rid}.py"} for rid in processes
+        }
+        self._manually_stopped = set()
+        self._pending_restarts = {}
+        self._allow_quit = False
+        self._own_family = Mock(return_value=[])
+        self._kill_family = Mock()
+
+
+def manager_for(launcher):
+    manager = ChoiceShutdownManager.__new__(ChoiceShutdownManager)
+    manager.launcher = launcher
+    manager.plan = None
+    manager.phase = "idle"
+    manager.timer = SimpleNamespace(stop=Mock())
+    manager.dialog = None
+    manager.countdown_label = None
+    manager.warning_deadline = 0
+    manager.stop_deadline = 0
+    manager.pending = []
+    manager.saved_timers = {}
+    manager.force_used = False
+    return manager
+
+
+class ChoiceShutdownTests(unittest.TestCase):
+    def test_time_interval_trigger(self):
+        launcher = FakeLauncher({})
+        manager = manager_for(launcher)
+        manager.plan = {"trigger": "after", "deadline": time.monotonic() - 1}
+        self.assertTrue(manager._condition_met())
+
+    def test_clock_time_trigger(self):
+        launcher = FakeLauncher({})
+        manager = manager_for(launcher)
+        manager.plan = {"trigger": "at", "timestamp": time.time() - 1}
+        self.assertTrue(manager._condition_met())
+
+    def test_selected_script_trigger_waits_for_that_run_id(self):
+        process = FakeProcess()
+        launcher = FakeLauncher({7: process})
+        manager = manager_for(launcher)
+        manager.plan = {"trigger": "script", "run_id": 7}
+        self.assertFalse(manager._condition_met())
+        process.current_state = QProcess.NotRunning
+        self.assertTrue(manager._condition_met())
+
+    def test_all_scripts_trigger_requires_every_managed_process_to_stop(self):
+        process = FakeProcess()
+        launcher = FakeLauncher({7: process})
+        manager = manager_for(launcher)
+        manager.plan = {"trigger": "all"}
+        self.assertFalse(manager._condition_met())
+        process.current_state = QProcess.NotRunning
+        self.assertTrue(manager._condition_met())
+
+    def test_shutdown_requests_graceful_stop_without_automatic_kill(self):
+        process = FakeProcess()
+        launcher = FakeLauncher({7: process})
+        manager = manager_for(launcher)
+        manager.plan = {"grace_seconds": 30}
+        manager.phase = "warning"
+        manager._begin_stopping()
+        self.assertEqual(process.writes, [b"\\x03"])
+        self.assertTrue(process.terminated)
+        self.assertFalse(process.killed)
+        self.assertIn(7, launcher._manually_stopped)
+        self.assertEqual(manager.phase, "stopping")
+
+    def test_process_timeout_does_not_force_kill_automatically(self):
+        process = FakeProcess()
+        launcher = FakeLauncher({7: process})
+        manager = manager_for(launcher)
+        manager.pending = [{
+            "rid": 7, "process": process, "pid": 123,
+            "family": [], "name": "7.py",
+        }]
+        manager.phase = "stopping"
+        manager.stop_deadline = time.monotonic() - 1
+        manager._show_blocked_dialog = Mock()
+        manager._poll_stopping()
+        manager._show_blocked_dialog.assert_called_once()
+        self.assertFalse(process.killed)
+
+    def test_child_worker_is_counted_until_it_exits(self):
+        class Child:
+            def is_running(self):
+                return True
+        process = FakeProcess(state=QProcess.NotRunning)
+        launcher = FakeLauncher({})
+        manager = manager_for(launcher)
+        manager.pending = [{
+            "rid": 7, "process": process, "pid": 123,
+            "family": [Child()], "name": "7.py",
+        }]
+        self.assertTrue(manager._pending_alive())
+
+
+if __name__ == "__main__":
+    unittest.main()
