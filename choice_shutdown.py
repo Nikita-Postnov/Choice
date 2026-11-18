@@ -374,14 +374,14 @@ class ChoiceShutdownManager:
     def _trigger_reached(self):
         if self.phase != "waiting":
             return
+        self.launcher.show()
+        self.launcher.raise_()
+        self.launcher.activateWindow()
         if not self.launcher._editor_confirm_discard():
             self.cancel()
             return
         self._pause_background_work()
         self.phase = "warning"
-        self.launcher.show()
-        self.launcher.raise_()
-        self.launcher.activateWindow()
         self.dialog = _ShutdownProgressDialog(self.launcher)
         self.dialog.setWindowTitle("Плановое завершение Windows")
         self.dialog.setWindowModality(Qt.NonModal)
@@ -567,7 +567,7 @@ class ChoiceShutdownManager:
         self.observed_names.clear()
         self.pending = []
         self._resume_background_work()
-        message = "Выключение отменено. Уже завершившиеся скрипты автоматически не перезапускаются."
+        message = "Выключение отменено. Уже отправленные запросы остановки не отменяются; завершившиеся скрипты автоматически не перезапускаются."
         self.launcher.statusBar().showMessage(message, 10000)
         self.launcher._tray_notify("Choice · Выключение отменено", message)
         QMessageBox.information(self.launcher, "Плановое завершение", message)
