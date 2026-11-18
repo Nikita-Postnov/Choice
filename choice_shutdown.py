@@ -27,6 +27,7 @@ class ChoiceShutdownManager:
         self.timer.timeout.connect(self.tick)
         self.dialog = None
         self.countdown_label = None
+        self.cancel_button = None
         self.warning_deadline = 0.0
         self.stop_deadline = 0.0
         self.pending = []
@@ -53,10 +54,17 @@ class ChoiceShutdownManager:
     def observe_process(self, rid):
         process = self.launcher.processes.get(rid)
         info = self.launcher.proc_info.get(rid, {})
+        pid = 0
         try:
-            pid = int(process.processId()) if process else int(info.get("pid", 0))
+            if process:
+                pid = int(process.processId())
         except (RuntimeError, TypeError, ValueError):
-            pid = int(info.get("pid", 0) or 0)
+            pid = 0
+        if not pid:
+            try:
+                pid = int(info.get("pid", 0) or 0)
+            except (TypeError, ValueError):
+                pid = 0
         if not pid:
             return
         try:
@@ -308,7 +316,7 @@ class ChoiceShutdownManager:
         if timer is not None:
             self.saved_timers["automation_timer"] = timer.isActive()
             timer.stop()
-        launcher._allow_quit = True
+        launcher._planned_shutdown_active = True
         launcher._pending_restarts.clear()
         launcher._unregister_global_hotkeys()
         if hasattr(launcher, "action_run"):
@@ -319,6 +327,7 @@ class ChoiceShutdownManager:
     def _resume_background_work(self):
         launcher = self.launcher
         launcher._allow_quit = False
+        launcher._planned_shutdown_active = False
         if hasattr(launcher, "action_run"):
             launcher.action_run.setEnabled(True)
         if hasattr(launcher, "run_button"):
@@ -347,6 +356,9 @@ class ChoiceShutdownManager:
             return
         self._pause_background_work()
         self.phase = "warning"
+        self.launcher.show()
+        self.launcher.raise_()
+        self.launcher.activateWindow()
         self.dialog = QDialog(self.launcher)
         self.dialog.setWindowTitle("Плановое завершение Windows")
         self.dialog.setWindowModality(Qt.NonModal)
@@ -357,6 +369,7 @@ class ChoiceShutdownManager:
         layout.addWidget(self.countdown_label)
         cancel = QPushButton("Отменить выключение", self.dialog)
         cancel.clicked.connect(self.cancel)
+        self.cancel_button = cancel
         layout.addWidget(cancel)
         self.dialog.resize(460, 150)
         self.dialog.show()
@@ -372,6 +385,9 @@ class ChoiceShutdownManager:
         if self.phase != "warning":
             return
         self.phase = "stopping"
+        if self.cancel_button is not None:
+            self.cancel_button.setEnabled(False)
+            self.cancel_button.setText("Остановка скриптов…")
         self._observe_families()
         self.pending = []
         active_ids = set()
@@ -512,6 +528,7 @@ class ChoiceShutdownManager:
             self.dialog.close()
             self.dialog = None
         self.countdown_label = None
+        self.cancel_button = None
         self.timer.stop()
         self.plan = None
         self.phase = "idle"
@@ -531,6 +548,7 @@ class ChoiceShutdownManager:
             self.dialog.close()
             self.dialog = None
         self.countdown_label = None
+        self.cancel_button = None
         self.timer.stop()
         self.plan = None
         self.phase = "idle"
@@ -616,5 +634,6 @@ class ChoiceShutdownManager:
                 self.launcher.tray.hide()
         except Exception:
             pass
+        self.launcher._planned_shutdown_active = False
         self.launcher._allow_quit = True
         self.launcher.close()
