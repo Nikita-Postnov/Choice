@@ -124,6 +124,43 @@ class ChoiceShutdownTests(unittest.TestCase):
         manager._show_blocked_dialog.assert_called_once()
         self.assertFalse(process.killed)
 
+    def test_orphaned_worker_is_retained_after_parent_script_exits(self):
+        class Child:
+            pid = 456
+
+            def is_running(self):
+                return True
+
+        process = FakeProcess()
+        launcher = FakeLauncher({7: process})
+        launcher._own_family.return_value = [Child()]
+        manager = manager_for(launcher)
+        manager.observe_process(7)
+        launcher.processes.clear()
+        launcher.proc_info.clear()
+        manager.plan = {"grace_seconds": 30}
+        manager.phase = "warning"
+        manager._begin_stopping()
+        self.assertEqual(len(manager.pending), 1)
+        self.assertIsNone(manager.pending[0]["process"])
+        self.assertTrue(manager._pending_alive())
+
+    def test_finished_process_uses_saved_pid_for_worker_lookup(self):
+        class Child:
+            pid = 789
+
+            def is_running(self):
+                return True
+
+        process = FakeProcess(pid=0)
+        launcher = FakeLauncher({7: process})
+        launcher.proc_info[7]["pid"] = 321
+        launcher._own_family.return_value = [Child()]
+        manager = manager_for(launcher)
+        manager.observe_process(7)
+        launcher._own_family.assert_called_with(321)
+        self.assertIn(789, manager.observed_families[7])
+
     def test_child_worker_is_counted_until_it_exits(self):
         class Child:
             def is_running(self):
