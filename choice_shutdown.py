@@ -319,10 +319,14 @@ class ChoiceShutdownManager:
         launcher._planned_shutdown_active = True
         launcher._pending_restarts.clear()
         launcher._unregister_global_hotkeys()
-        if hasattr(launcher, "action_run"):
-            launcher.action_run.setEnabled(False)
-        if hasattr(launcher, "run_button"):
-            launcher.run_button.setEnabled(False)
+        for name in ("action_run", "action_stop", "action_restart"):
+            action = getattr(launcher, name, None)
+            if action is not None:
+                action.setEnabled(False)
+        for name in ("run_button", "stop_button"):
+            button = getattr(launcher, name, None)
+            if button is not None:
+                button.setEnabled(False)
 
     def _resume_background_work(self):
         launcher = self.launcher
@@ -330,8 +334,17 @@ class ChoiceShutdownManager:
         launcher._planned_shutdown_active = False
         if hasattr(launcher, "action_run"):
             launcher.action_run.setEnabled(True)
+        if hasattr(launcher, "action_restart"):
+            launcher.action_restart.setEnabled(True)
         if hasattr(launcher, "run_button"):
             launcher.run_button.setEnabled(True)
+        try:
+            launcher._update_stop_enabled()
+        except Exception:
+            if hasattr(launcher, "action_stop"):
+                launcher.action_stop.setEnabled(False)
+            if hasattr(launcher, "stop_button"):
+                launcher.stop_button.setEnabled(False)
         try:
             launcher._rebuild_hotkeys()
         except Exception:
