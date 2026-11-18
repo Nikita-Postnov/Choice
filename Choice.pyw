@@ -3544,7 +3544,7 @@ class FriendlyLauncher(QMainWindow):
             self._choice_get_shutdown().open()
         except Exception as exc:
             QMessageBox.warning(self, "Плановое завершение",
-                "Не удалось открыть планировщик. Работа Choice не затронута.\\n"
+                "Не удалось открыть планировщик. Работа Choice не затронута.\n"
                 + str(exc)[:300])
             self._append_error("Плановое завершение: " + str(exc)[:200])
 
