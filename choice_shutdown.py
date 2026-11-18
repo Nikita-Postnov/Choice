@@ -452,8 +452,10 @@ class ChoiceShutdownManager:
             try:
                 if child.is_running():
                     return True
-            except Exception:
-                continue
+            except Exception as exc:
+                if exc.__class__.__name__ in ("NoSuchProcess", "ZombieProcess"):
+                    continue
+                return True
         return False
 
     def _pending_alive(self):
@@ -463,7 +465,7 @@ class ChoiceShutdownManager:
                 if process and process.state() != QProcess.NotRunning:
                     return True
             except RuntimeError:
-                pass
+                return True
             if self._family_alive(item["family"]):
                 return True
         return False
@@ -591,6 +593,10 @@ class ChoiceShutdownManager:
                 "pid=int(sys.argv[1]); log=sys.argv[2]\n"
                 "try:\n"
                 " k=ctypes.WinDLL('kernel32',use_last_error=True)\n"
+                " k.OpenProcess.restype=ctypes.c_void_p\\n"
+                " k.OpenProcess.argtypes=[ctypes.c_uint32,ctypes.c_int,ctypes.c_uint32]\\n"
+                " k.WaitForSingleObject.argtypes=[ctypes.c_void_p,ctypes.c_uint32]\\n"
+                " k.CloseHandle.argtypes=[ctypes.c_void_p]\\n"
                 " h=k.OpenProcess(0x00100000,False,pid)\n"
                 " if h:\n"
                 "  try: k.WaitForSingleObject(h,0xFFFFFFFF)\n"
@@ -616,9 +622,13 @@ class ChoiceShutdownManager:
                 self.dialog.close()
                 self.dialog = None
             self.countdown_label = None
+            self.cancel_button = None
             self.timer.stop()
             self.plan = None
             self.phase = "idle"
+            self.observed_families.clear()
+            self.observed_names.clear()
+            self.pending = []
             self._resume_background_work()
             QMessageBox.warning(self.launcher, "Плановое завершение",
                                 "Не удалось подготовить выключение Windows. "
@@ -635,6 +645,7 @@ class ChoiceShutdownManager:
             self.dialog.close()
             self.dialog = None
         self.countdown_label = None
+        self.cancel_button = None
         try:
             self.launcher._save_settings()
         except Exception:
