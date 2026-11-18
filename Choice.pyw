@@ -147,7 +147,7 @@ CHOICE_UPDATE_SOURCE = {
 CHOICE_UPDATE_CHECK_INTERVAL_MS = 2 * 60 * 1000
 CHOICE_CARD_CHECK_INTERVAL_MS = 5 * 60 * 1000
 CHOICE_UPDATE_FOCUS_MIN_SECONDS = 30
-CHOICE_REQUIRED_MODULES = ("choice_automations.py", "choice_maintenance.py")
+CHOICE_REQUIRED_MODULES = ("choice_automations.py", "choice_maintenance.py", "choice_shutdown.py")
 
 
 def choice_fetch_required_modules(config: dict, token: str) -> dict[str, bytes]:
@@ -2825,6 +2825,7 @@ class FriendlyLauncher(QMainWindow):
         self.proc_counter = 0
         self.all_scripts = []
         self._allow_quit = False
+        self._planned_shutdown_active = False
         self._manually_stopped = set()
         self._pending_restarts = {}
         self._watchdog_failures = {}
@@ -2899,6 +2900,7 @@ class FriendlyLauncher(QMainWindow):
         self._uptime_timer.start()
 
         self._choice_automations = None
+        self._choice_shutdown = None
         self._create_actions()
         self._create_toolbar()
         self._create_main_ui()
@@ -3266,9 +3268,27 @@ class FriendlyLauncher(QMainWindow):
         return super().event(event)
 
     def _tray_hide_window(self) -> None:
+        if self._planned_shutdown_active:
+            self.statusBar().showMessage("Choice завершает работу; сворачивание временно недоступно.", 5000)
+            return
         self.hide()
 
     def _tray_quit(self) -> None:
+        shutdown_manager = getattr(self, "_choice_shutdown", None)
+        if shutdown_manager is not None and shutdown_manager.active:
+            if shutdown_manager.phase != "waiting":
+                QMessageBox.information(
+                    self, "Плановое завершение",
+                    "Подготовка к выключению уже началась. Используй окно планового завершения, "
+                    "чтобы отменить операцию.")
+                return
+            answer = QMessageBox.question(
+                self, "Плановое завершение",
+                "Если полностью закрыть Choice сейчас, запланированное выключение будет отменено. Продолжить?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer != QMessageBox.Yes:
+                return
+            shutdown_manager.cancel(silent=True)
         if not self._editor_confirm_discard():
             return
         self._unregister_global_hotkeys()
@@ -3297,6 +3317,12 @@ class FriendlyLauncher(QMainWindow):
             return
 
     def closeEvent(self, event) -> None:
+        if self._planned_shutdown_active and not self._allow_quit:
+            self.show()
+            self.raise_()
+            self.activateWindow()
+            event.ignore()
+            return
         if not self._allow_quit:
             # Крестик — сворачиваем в трей, процессы продолжают работать
             try:
@@ -3441,7 +3467,7 @@ class FriendlyLauncher(QMainWindow):
         return ids
 
     def _update_stop_enabled(self) -> None:
-        has_selected = bool(self._selected_run_ids())
+        has_selected = bool(self._selected_run_ids()) and not self._planned_shutdown_active
         self.stop_button.setEnabled(has_selected)
         self.action_stop.setEnabled(has_selected)
 
@@ -3507,6 +3533,21 @@ class FriendlyLauncher(QMainWindow):
             self._choice_automations = ChoiceAutomationManager(self)
         return self._choice_automations
 
+    def _choice_get_shutdown(self):
+        if self._choice_shutdown is None:
+            from choice_shutdown import ChoiceShutdownManager
+            self._choice_shutdown = ChoiceShutdownManager(self)
+        return self._choice_shutdown
+
+    def _choice_open_shutdown(self):
+        try:
+            self._choice_get_shutdown().open()
+        except Exception as exc:
+            QMessageBox.warning(self, "Плановое завершение",
+                "Не удалось открыть планировщик. Работа Choice не затронута.\n"
+                + str(exc)[:300])
+            self._append_error("Плановое завершение: " + str(exc)[:200])
+
     def _choice_automation_startup(self):
         try:
             self._choice_get_automations().startup()
@@ -3514,6 +3555,9 @@ class FriendlyLauncher(QMainWindow):
             self._append_error("Автоматизации: не удалось запустить сценарии: " + str(exc)[:200])
 
     def _choice_open_automations(self):
+        if self._planned_shutdown_active:
+            QMessageBox.information(self, "Автоматизации", "Choice уже завершает работу.")
+            return
         try:
             self._choice_get_automations().open()
         except Exception as exc:
@@ -3523,6 +3567,9 @@ class FriendlyLauncher(QMainWindow):
             self._append_error("Автоматизации: " + str(exc)[:200])
 
     def _choice_open_cleanup(self):
+        if self._planned_shutdown_active:
+            QMessageBox.information(self, "Безопасная очистка", "Choice уже завершает работу.")
+            return
         try:
             from choice_maintenance import open_cleanup
             open_cleanup(self)
@@ -3576,6 +3623,8 @@ class FriendlyLauncher(QMainWindow):
         self.action_organize_launcher.triggered.connect(self._choice_organize_launcher)
         self.action_choice_automations = QAction("Автоматизации…", self)
         self.action_choice_automations.triggered.connect(self._choice_open_automations)
+        self.action_choice_shutdown = QAction("Плановое завершение Windows…", self)
+        self.action_choice_shutdown.triggered.connect(self._choice_open_shutdown)
         self.action_choice_cleanup = QAction("Безопасная очистка…", self)
         self.action_choice_cleanup.triggered.connect(self._choice_open_cleanup)
 
@@ -3626,6 +3675,7 @@ class FriendlyLauncher(QMainWindow):
         tools_button.setPopupMode(QToolButton.InstantPopup)
         tools_menu = QMenu(tools_button)
         tools_menu.addAction(self.action_choice_automations)
+        tools_menu.addAction(self.action_choice_shutdown)
         tools_menu.addAction(self.action_choice_cleanup)
         tools_button.setMenu(tools_menu)
         github_bar.addWidget(tools_button)
@@ -4243,11 +4293,12 @@ class FriendlyLauncher(QMainWindow):
         label = ("Выбран: " + Path(script).name) if script else "Скрипт не выбран"
         self.selected_script_indicator.setText(label)
         self.selected_script_indicator.setToolTip(script or "Выбери карточку приложения")
+        available = bool(script) and not self._planned_shutdown_active
         for action in (self.action_run, self.action_restart,
                        self.action_open_in_editor, self.action_check_requirements):
-            action.setEnabled(bool(script))
-        self.action_github_pull.setEnabled(bool(script) and not self._github_busy)
-        self.action_github_push.setEnabled(bool(script) and not self._github_busy)
+            action.setEnabled(available)
+        self.action_github_pull.setEnabled(available and not self._github_busy)
+        self.action_github_push.setEnabled(available and not self._github_busy)
         self._update_stop_enabled()
 
     def _choose_home_card(self) -> None:
@@ -5154,6 +5205,8 @@ class FriendlyLauncher(QMainWindow):
     # Автозапуск
     # ------------------------------------------------------------
     def _start_script_direct(self, script: str, clear_output: bool, *, autostart: bool = False) -> None:
+        if self._allow_quit or self._planned_shutdown_active:
+            return
         script = (script or "").strip()
         if not script:
             return
@@ -5399,6 +5452,9 @@ class FriendlyLauncher(QMainWindow):
             self._clear_icon_for_current_script()
 
     def _self_update_start(self) -> None:
+        if self._planned_shutdown_active:
+            QMessageBox.information(self, "Обновление Choice", "Сначала отмени плановое завершение.")
+            return
         if self._self_update_busy or self._github_busy or self._bulk_busy:
             QMessageBox.information(self, "Обновление Choice", "Дождись завершения текущей операции GitHub.")
             return
@@ -5545,6 +5601,9 @@ class FriendlyLauncher(QMainWindow):
         self._tray_quit()
 
     def _bulk_update_start(self) -> None:
+        if self._planned_shutdown_active:
+            QMessageBox.information(self, "Обновления", "Сначала отмени плановое завершение.")
+            return
         if self._bulk_busy or self._github_busy or self._self_update_busy:
             QMessageBox.information(self, "Обновления", "Дождись завершения текущей операции.")
             return
@@ -5745,6 +5804,9 @@ class FriendlyLauncher(QMainWindow):
         return True
 
     def _github_start(self, operation: str) -> None:
+        if self._planned_shutdown_active:
+            QMessageBox.information(self, "GitHub", "Сначала отмени плановое завершение.")
+            return
         if self._github_busy or self._self_update_busy or self._bulk_busy:
             QMessageBox.information(self, "GitHub", "Предыдущее действие ещё выполняется.")
             return
@@ -6196,14 +6258,14 @@ class FriendlyLauncher(QMainWindow):
         self.statusBar().showMessage("", 1)
         self._update_star_button()
         self.preview_button.setEnabled(True)
-        self.run_button.setEnabled(True)
-        self.action_run.setEnabled(True)
+        self.run_button.setEnabled(not self._planned_shutdown_active)
+        self.action_run.setEnabled(not self._planned_shutdown_active)
         self._update_toolbar_selection()
 
     def _set_status_no_script(self) -> None:
         self.preview_button.setEnabled(False)
-        self.run_button.setEnabled(True)
-        self.action_run.setEnabled(True)
+        self.run_button.setEnabled(not self._planned_shutdown_active)
+        self.action_run.setEnabled(not self._planned_shutdown_active)
         self._update_toolbar_selection()
 
     def _copy_preview(self) -> None:
@@ -6268,6 +6330,9 @@ class FriendlyLauncher(QMainWindow):
     # Запуск / остановка
     # ------------------------------------------------------------
     def run_script(self) -> None:
+        if self._allow_quit or self._planned_shutdown_active:
+            self.statusBar().showMessage("Запуск заблокирован: Choice завершает работу.", 5000)
+            return
         ok, msg = self._validate_before_run()
         if not ok:
             QMessageBox.warning(self, "Ошибка", msg)
@@ -6358,8 +6423,8 @@ class FriendlyLauncher(QMainWindow):
         self._refresh_recent_list()
 
     def _set_running_ui(self, running: bool) -> None:
-        self.run_button.setEnabled(True)
-        self.action_run.setEnabled(True)
+        self.run_button.setEnabled(not self._planned_shutdown_active)
+        self.action_run.setEnabled(not self._planned_shutdown_active)
         self._update_stop_enabled()
 
     def stop_script(self) -> None:
@@ -6511,7 +6576,13 @@ class FriendlyLauncher(QMainWindow):
         p = self.processes.get(rid)
         if p is None:
             return
-        self._update_run_item_title(rid, int(p.processId()))
+        pid = int(p.processId())
+        self._update_run_item_title(rid, pid)
+        if rid in self.proc_info:
+            self.proc_info[rid]["pid"] = pid
+        shutdown_manager = getattr(self, "_choice_shutdown", None)
+        if shutdown_manager is not None and shutdown_manager.active:
+            shutdown_manager.observe_process(rid)
         self._update_stop_enabled()
         self._refresh_home_cards()
         self.statusBar().showMessage("Процесс запущен: "
@@ -6646,14 +6717,17 @@ class FriendlyLauncher(QMainWindow):
                 QSystemTrayIcon.Information,
             )
 
+        shutdown_manager = getattr(self, "_choice_shutdown", None)
+        if shutdown_manager is not None:
+            shutdown_manager.process_finished(rid)
         self._remove_run_item(rid)
         restart = self._pending_restarts.pop(rid, None)
-        if restart and not self._allow_quit:
+        if restart and not self._allow_quit and not self._planned_shutdown_active:
             QTimer.singleShot(350, lambda path=restart: self._start_script_direct(
                 path, clear_output=False))
 
         # Ограничение циклических падений: не более пяти за пять минут.
-        if script and not was_stopped and self._is_watchdog_enabled(script):
+        if script and not was_stopped and not self._planned_shutdown_active and self._is_watchdog_enabled(script):
             if exit_code == 0 and exit_status == QProcess.NormalExit:
                 self._watchdog_failures.pop(script, None)
             else:
@@ -6675,7 +6749,7 @@ class FriendlyLauncher(QMainWindow):
                     QTimer.singleShot(delay * 1000,
                         lambda name=script: (
                             self._start_script_direct(name, clear_output=False)
-                            if not self._allow_quit and not self._is_same_script_running(name)
+                            if not self._allow_quit and not self._planned_shutdown_active and not self._is_same_script_running(name)
                             and self._is_watchdog_enabled(name) else None))
 
     def _on_error(self, rid: int, err: QProcess.ProcessError) -> None:

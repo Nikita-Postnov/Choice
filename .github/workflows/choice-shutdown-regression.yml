@@ -1,0 +1,32 @@
+name: Choice planned shutdown regression
+
+on:
+  pull_request:
+    paths:
+      - Choice.pyw
+      - choice_shutdown.py
+      - choice_self_update.py
+      - choice_automations.py
+      - choice_maintenance.py
+      - test_choice_shutdown.py
+      - test_choice_feature_update.py
+      - test_choice_automation_safety.py
+      - test_choice_safe_cleanup.py
+      - requirements.txt
+      - .github/workflows/choice-shutdown-regression.yml
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install test dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Validate Python syntax
+        run: python -m py_compile Choice.pyw choice_shutdown.py choice_self_update.py choice_automations.py choice_maintenance.py
+      - name: Run Choice regression tests
+        run: python -m unittest -v test_choice_shutdown test_choice_feature_update test_choice_automation_safety test_choice_safe_cleanup test_choice_update_fresh

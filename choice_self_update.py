@@ -56,7 +56,7 @@ def replace_with_backup(target: Path, staged: Path) -> Path:
         temporary.unlink(missing_ok=True)
     return backup
 
-EXTRA_MODULES = ("choice_automations.py", "choice_maintenance.py")
+EXTRA_MODULES = ("choice_automations.py", "choice_maintenance.py", "choice_shutdown.py")
 
 
 def prepare_extras(extras_dir: Path | None, root: Path):
