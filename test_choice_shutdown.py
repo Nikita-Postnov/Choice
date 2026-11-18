@@ -57,6 +57,9 @@ def manager_for(launcher):
     manager.warning_deadline = 0
     manager.stop_deadline = 0
     manager.pending = []
+    manager.observed_families = {}
+    manager.observed_names = {}
+    manager.cancel_button = None
     manager.saved_timers = {}
     manager.force_used = False
     return manager
