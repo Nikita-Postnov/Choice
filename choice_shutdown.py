@@ -351,6 +351,10 @@ class ChoiceShutdownManager:
         if hasattr(launcher, "run_button"):
             launcher.run_button.setEnabled(True)
         try:
+            launcher._update_toolbar_selection()
+        except Exception:
+            pass
+        try:
             launcher._update_stop_enabled()
         except Exception:
             if hasattr(launcher, "action_stop"):
