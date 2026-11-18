@@ -227,6 +227,7 @@ class ChoiceShutdownManager:
         self.plan = plan
         self.phase = "waiting"
         self.force_used = False
+        self._observe_families()
         self.timer.start()
         message = "Плановое завершение запланировано: " + self._format_plan()
         self.launcher.statusBar().showMessage(message, 10000)
