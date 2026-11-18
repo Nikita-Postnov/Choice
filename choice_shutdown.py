@@ -632,6 +632,7 @@ class ChoiceShutdownManager:
             )
         except Exception as exc:
             if self.dialog is not None:
+                self.dialog.allow_reject = True
                 self.dialog.close()
                 self.dialog = None
             self.countdown_label = None
