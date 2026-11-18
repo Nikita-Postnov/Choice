@@ -6550,7 +6550,13 @@ class FriendlyLauncher(QMainWindow):
         p = self.processes.get(rid)
         if p is None:
             return
-        self._update_run_item_title(rid, int(p.processId()))
+        pid = int(p.processId())
+        self._update_run_item_title(rid, pid)
+        if rid in self.proc_info:
+            self.proc_info[rid]["pid"] = pid
+        shutdown_manager = getattr(self, "_choice_shutdown", None)
+        if shutdown_manager is not None and shutdown_manager.active:
+            shutdown_manager.observe_process(rid)
         self._update_stop_enabled()
         self._refresh_home_cards()
         self.statusBar().showMessage("Процесс запущен: "
@@ -6685,10 +6691,10 @@ class FriendlyLauncher(QMainWindow):
                 QSystemTrayIcon.Information,
             )
 
-        self._remove_run_item(rid)
         shutdown_manager = getattr(self, "_choice_shutdown", None)
         if shutdown_manager is not None:
             shutdown_manager.process_finished(rid)
+        self._remove_run_item(rid)
         restart = self._pending_restarts.pop(rid, None)
         if restart and not self._allow_quit:
             QTimer.singleShot(350, lambda path=restart: self._start_script_direct(
