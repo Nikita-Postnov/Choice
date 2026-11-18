@@ -103,7 +103,7 @@ class ChoiceShutdownTests(unittest.TestCase):
         manager.plan = {"grace_seconds": 30}
         manager.phase = "warning"
         manager._begin_stopping()
-        self.assertEqual(process.writes, [b"\\x03"])
+        self.assertEqual(process.writes, [b"\x03"])
         self.assertTrue(process.terminated)
         self.assertFalse(process.killed)
         self.assertIn(7, launcher._manually_stopped)
