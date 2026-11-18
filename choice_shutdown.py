@@ -1,0 +1,543 @@
+from __future__ import annotations
+
+import math
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import QDateTime, QTimer
+from PySide6.QtWidgets import (
+    QComboBox, QDateTimeEdit, QDialog, QDialogButtonBox, QFormLayout,
+    QLabel, QMessageBox, QPushButton, QSpinBox, QVBoxLayout,
+)
+
+
+class ChoiceShutdownManager:
+    """Плановое выключение Windows с контролируемым завершением процессов Choice."""
+
+    def __init__(self, launcher):
+        self.launcher = launcher
+        self.plan = None
+        self.phase = "idle"
+        self.timer = QTimer(launcher)
+        self.timer.setInterval(1000)
+        self.timer.timeout.connect(self.tick)
+        self.dialog = None
+        self.countdown_label = None
+        self.warning_deadline = 0.0
+        self.stop_deadline = 0.0
+        self.pending = []
+        self.saved_timers = {}
+        self.force_used = False
+
+    @property
+    def active(self):
+        return self.plan is not None
+
+    def _running(self):
+        result = []
+        for rid, process in list(getattr(self.launcher, "processes", {}).items()):
+            try:
+                if process and process.state() != process.NotRunning:
+                    info = self.launcher.proc_info.get(rid, {})
+                    result.append((rid, process, info))
+            except RuntimeError:
+                continue
+        return result
+
+    def _format_plan(self):
+        if not self.plan:
+            return ""
+        trigger = self.plan["trigger"]
+        if trigger == "after":
+            return "через " + str(self.plan["minutes"]) + " мин."
+        if trigger == "at":
+            return "в " + datetime.fromtimestamp(self.plan["timestamp"]).strftime("%d.%m.%Y %H:%M")
+        if trigger == "script":
+            return "после завершения " + self.plan["script_name"]
+        return "после завершения всех скриптов Choice"
+
+    def open(self):
+        if os.name != "nt":
+            QMessageBox.information(self.launcher, "Плановое завершение",
+                                    "Выключение Windows доступно только при запуске Choice в Windows.")
+            return
+        if self.active:
+            self._show_active_plan()
+            return
+        if any(getattr(self.launcher, name, False) for name in
+               ("_github_busy", "_self_update_busy", "_bulk_busy")):
+            QMessageBox.information(self.launcher, "Плановое завершение",
+                                    "Сначала дождись завершения текущего обновления.")
+            return
+
+        dialog = QDialog(self.launcher)
+        dialog.setWindowTitle("Плановое завершение Windows")
+        dialog.resize(520, 330)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(
+            "Выбери условие выключения. Choice сначала штатно остановит все запущенные "
+            "через него скрипты, дождётся их завершения и только затем выключит Windows."
+        ))
+        form = QFormLayout()
+        layout.addLayout(form)
+
+        trigger = QComboBox(dialog)
+        trigger.addItem("Через заданное время", "after")
+        trigger.addItem("В указанное время", "at")
+        trigger.addItem("После завершения выбранного скрипта", "script")
+        trigger.addItem("После завершения всех скриптов Choice", "all")
+
+        minutes = QSpinBox(dialog)
+        minutes.setRange(1, 10080)
+        minutes.setValue(60)
+        minutes.setSuffix(" мин.")
+
+        at_time = QDateTimeEdit(dialog)
+        at_time.setCalendarPopup(True)
+        at_time.setDisplayFormat("dd.MM.yyyy HH:mm")
+        at_time.setDateTime(QDateTime.currentDateTime().addSecs(3600))
+        at_time.setMinimumDateTime(QDateTime.currentDateTime().addSecs(30))
+
+        script = QComboBox(dialog)
+        running = self._running()
+        for rid, process, info in running:
+            name = Path(info.get("script") or "Скрипт").name
+            try:
+                pid = int(process.processId())
+            except (RuntimeError, TypeError, ValueError):
+                pid = 0
+            script.addItem(f"{name} · PID {pid}", rid)
+        if not running:
+            script.addItem("Нет запущенных скриптов", None)
+
+        warning = QSpinBox(dialog)
+        warning.setRange(0, 600)
+        warning.setValue(60)
+        warning.setSuffix(" сек.")
+
+        grace = QSpinBox(dialog)
+        grace.setRange(10, 300)
+        grace.setValue(30)
+        grace.setSuffix(" сек.")
+
+        form.addRow("Условие:", trigger)
+        form.addRow("Интервал:", minutes)
+        form.addRow("Дата и время:", at_time)
+        form.addRow("Скрипт:", script)
+        form.addRow("Предупредить за:", warning)
+        form.addRow("Ожидать штатное завершение:", grace)
+
+        note = QLabel(
+            "Если скрипт не завершится вовремя, выключение приостановится. "
+            "Принудительное завершение возможно только после отдельного подтверждения."
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+
+        def update_fields():
+            mode = trigger.currentData()
+            minutes.setVisible(mode == "after")
+            at_time.setVisible(mode == "at")
+            script.setVisible(mode == "script")
+            form.labelForField(minutes).setVisible(mode == "after")
+            form.labelForField(at_time).setVisible(mode == "at")
+            form.labelForField(script).setVisible(mode == "script")
+
+        trigger.currentIndexChanged.connect(update_fields)
+        update_fields()
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, dialog)
+        buttons.button(QDialogButtonBox.Ok).setText("Запланировать")
+        buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+
+        if dialog.exec() != QDialog.Accepted:
+            return
+
+        mode = trigger.currentData()
+        plan = {
+            "trigger": mode,
+            "warning_seconds": warning.value(),
+            "grace_seconds": grace.value(),
+        }
+        if mode == "after":
+            plan["minutes"] = minutes.value()
+            plan["deadline"] = time.monotonic() + minutes.value() * 60
+        elif mode == "at":
+            timestamp = at_time.dateTime().toSecsSinceEpoch()
+            if timestamp <= time.time():
+                QMessageBox.warning(self.launcher, "Плановое завершение",
+                                    "Укажи время в будущем.")
+                return
+            plan["timestamp"] = timestamp
+        elif mode == "script":
+            rid = script.currentData()
+            selected = next((row for row in running if row[0] == rid), None)
+            if selected is None:
+                QMessageBox.warning(self.launcher, "Плановое завершение",
+                                    "Выбранный скрипт уже не работает. Обнови список и повтори.")
+                return
+            plan["run_id"] = rid
+            plan["script_name"] = Path(selected[2].get("script") or "Скрипт").name
+        elif mode == "all":
+            if not running:
+                QMessageBox.information(self.launcher, "Плановое завершение",
+                                        "Сначала запусти хотя бы один скрипт Choice.")
+                return
+        self.plan = plan
+        self.phase = "waiting"
+        self.force_used = False
+        self.timer.start()
+        message = "Плановое завершение запланировано: " + self._format_plan()
+        self.launcher.statusBar().showMessage(message, 10000)
+        self.launcher._tray_notify("Choice · Плановое завершение", message)
+
+    def _show_active_plan(self):
+        phase_names = {
+            "waiting": "ожидание условия",
+            "warning": "предупреждение перед остановкой",
+            "stopping": "штатная остановка скриптов",
+            "blocked": "ожидание решения пользователя",
+            "finishing": "завершение Choice",
+        }
+        text = (f"Условие: {self._format_plan()}\n"
+                f"Состояние: {phase_names.get(self.phase, self.phase)}")
+        if self.phase in ("waiting", "warning"):
+            answer = QMessageBox.question(
+                self.launcher, "Плановое завершение",
+                text + "\n\nОтменить запланированное выключение?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer == QMessageBox.Yes:
+                self.cancel()
+        else:
+            QMessageBox.information(self.launcher, "Плановое завершение",
+                                    text + "\nОстановка уже началась; смотри окно состояния.")
+
+    def _condition_met(self):
+        mode = self.plan["trigger"]
+        if mode == "after":
+            return time.monotonic() >= self.plan["deadline"]
+        if mode == "at":
+            return time.time() >= self.plan["timestamp"]
+        if mode == "script":
+            rid = self.plan["run_id"]
+            process = self.launcher.processes.get(rid)
+            return process is None or process.state() == process.NotRunning
+        if mode == "all":
+            return not self._running()
+        return False
+
+    def process_finished(self, rid):
+        if (self.phase == "waiting" and self.plan
+                and self.plan.get("trigger") == "script"
+                and self.plan.get("run_id") == rid):
+            self._trigger_reached()
+
+    def tick(self):
+        if self.phase == "waiting" and self._condition_met():
+            self._trigger_reached()
+        elif self.phase == "warning":
+            remaining = max(0, math.ceil(self.warning_deadline - time.monotonic()))
+            if self.countdown_label:
+                self.countdown_label.setText(
+                    f"Через {remaining} сек. Choice начнёт штатно останавливать скрипты. "
+                    "После этого отмена выключения не вернёт уже завершённые процессы."
+                )
+            if remaining <= 0:
+                self._begin_stopping()
+        elif self.phase == "stopping":
+            self._poll_stopping()
+
+    def _pause_background_work(self):
+        launcher = self.launcher
+        self.saved_timers = {}
+        for name in ("_choice_service_timer",):
+            timer = getattr(launcher, name, None)
+            if timer is not None:
+                self.saved_timers[name] = timer.isActive()
+                timer.stop()
+        automation = getattr(launcher, "_choice_automations", None)
+        timer = getattr(automation, "timer", None)
+        if timer is not None:
+            self.saved_timers["automation_timer"] = timer.isActive()
+            timer.stop()
+        launcher._allow_quit = True
+        launcher._pending_restarts.clear()
+        launcher._unregister_global_hotkeys()
+        if hasattr(launcher, "action_run"):
+            launcher.action_run.setEnabled(False)
+        if hasattr(launcher, "run_button"):
+            launcher.run_button.setEnabled(False)
+
+    def _resume_background_work(self):
+        launcher = self.launcher
+        launcher._allow_quit = False
+        if hasattr(launcher, "action_run"):
+            launcher.action_run.setEnabled(True)
+        if hasattr(launcher, "run_button"):
+            launcher.run_button.setEnabled(True)
+        try:
+            launcher._rebuild_hotkeys()
+        except Exception:
+            pass
+        for name, was_active in self.saved_timers.items():
+            if not was_active:
+                continue
+            if name == "automation_timer":
+                automation = getattr(launcher, "_choice_automations", None)
+                timer = getattr(automation, "timer", None)
+            else:
+                timer = getattr(launcher, name, None)
+            if timer is not None:
+                timer.start()
+        self.saved_timers = {}
+
+    def _trigger_reached(self):
+        if self.phase != "waiting":
+            return
+        if not self.launcher._editor_confirm_discard():
+            self.cancel()
+            return
+        self._pause_background_work()
+        self.phase = "warning"
+        self.dialog = QDialog(self.launcher)
+        self.dialog.setWindowTitle("Плановое завершение Windows")
+        self.dialog.setWindowModality(0)
+        layout = QVBoxLayout(self.dialog)
+        self.countdown_label = QLabel(self.dialog)
+        self.countdown_label.setWordWrap(True)
+        layout.addWidget(self.countdown_label)
+        cancel = QPushButton("Отменить выключение", self.dialog)
+        cancel.clicked.connect(self._cancel_after_stopping)
+        layout.addWidget(cancel)
+        self.dialog.resize(460, 150)
+        self.dialog.show()
+        self.warning_deadline = time.monotonic() + self.plan["warning_seconds"]
+        self.launcher._tray_notify(
+            "Choice · Подготовка к выключению",
+            "Условие выполнено. Начинается обратный отсчёт перед остановкой скриптов.",
+        )
+        if self.plan["warning_seconds"] <= 0:
+            self._begin_stopping()
+
+    def _begin_stopping(self):
+        if self.phase != "warning":
+            return
+        self.phase = "stopping"
+        self.pending = []
+        for rid, process, info in self._running():
+            try:
+                pid = int(process.processId())
+            except (RuntimeError, TypeError, ValueError):
+                pid = 0
+            family = self.launcher._own_family(pid) if pid else []
+            self.pending.append({
+                "rid": rid, "process": process, "pid": pid,
+                "family": family,
+                "name": Path(info.get("script") or "Скрипт").name,
+            })
+            self.launcher._manually_stopped.add(rid)
+            try:
+                process.write(b"\x03")
+            except Exception:
+                pass
+            try:
+                process.terminate()
+            except Exception:
+                pass
+        self.stop_deadline = time.monotonic() + self.plan["grace_seconds"]
+        if self.countdown_label:
+            self.countdown_label.setText("Ожидание штатного завершения скриптов…")
+        if not self._pending_alive():
+            self._finish_shutdown()
+
+    @staticmethod
+    def _family_alive(family):
+        for child in family:
+            try:
+                if child.is_running():
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def _pending_alive(self):
+        for item in self.pending:
+            process = item["process"]
+            try:
+                if process and process.state() != process.NotRunning:
+                    return True
+            except RuntimeError:
+                pass
+            if self._family_alive(item["family"]):
+                return True
+        return False
+
+    def _poll_stopping(self):
+        if not self._pending_alive():
+            self._finish_shutdown()
+            return
+        remaining = max(0, math.ceil(self.stop_deadline - time.monotonic()))
+        if self.countdown_label:
+            self.countdown_label.setText(
+                f"Ожидание штатного завершения скриптов: осталось {remaining} сек."
+            )
+        if remaining <= 0:
+            self._show_blocked_dialog()
+
+    def _blocked_details(self):
+        lines = []
+        for item in self.pending:
+            process = item["process"]
+            alive = False
+            try:
+                alive = bool(process and process.state() != process.NotRunning)
+            except RuntimeError:
+                pass
+            family = [child for child in item["family"] if self._family_alive([child])]
+            if alive:
+                lines.append(f"{item['name']} · PID {item['pid']}")
+            for child in family:
+                try:
+                    lines.append(f"  └ {child.name()} · PID {child.pid()}")
+                except Exception:
+                    lines.append("  └ дочерний процесс Choice")
+        return lines
+
+    def _show_blocked_dialog(self):
+        self.phase = "blocked"
+        details = self._blocked_details()
+        box = QMessageBox(self.launcher)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Скрипты ещё работают")
+        box.setText(
+            "Не все процессы завершились штатно. Windows пока не будет выключен."
+        )
+        box.setInformativeText("\n".join(details[:20]) or "Оставшиеся процессы не удалось определить.")
+        wait_button = box.addButton("Подождать ещё 30 секунд", QMessageBox.AcceptRole)
+        force_button = box.addButton("Принудительно завершить", QMessageBox.DestructiveRole)
+        cancel_button = box.addButton("Отменить выключение", QMessageBox.RejectRole)
+        box.setDefaultButton(wait_button)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is wait_button:
+            self.phase = "stopping"
+            self.stop_deadline = time.monotonic() + 30
+            return
+        if clicked is force_button:
+            self.force_used = True
+            for item in self.pending:
+                process = item["process"]
+                try:
+                    if process and process.state() != process.NotRunning:
+                        process.kill()
+                except Exception:
+                    pass
+                self.launcher._kill_family(item["family"])
+            self.phase = "stopping"
+            self.stop_deadline = time.monotonic() + 10
+            return
+        if clicked is cancel_button:
+            self._cancel_after_stopping()
+
+    def _cancel_after_stopping(self):
+        if self.dialog is not None:
+            self.dialog.close()
+            self.dialog = None
+        self.countdown_label = None
+        self.timer.stop()
+        self.plan = None
+        self.phase = "idle"
+        self._resume_background_work()
+        message = "Выключение отменено. Уже завершившиеся скрипты автоматически не перезапускаются."
+        self.launcher.statusBar().showMessage(message, 10000)
+        self.launcher._tray_notify("Choice · Выключение отменено", message)
+        QMessageBox.information(self.launcher, "Плановое завершение", message)
+
+    def cancel(self, silent=False):
+        if self.phase not in ("waiting", "warning"):
+            return
+        if self.dialog is not None:
+            self.dialog.close()
+            self.dialog = None
+        self.countdown_label = None
+        self.timer.stop()
+        self.plan = None
+        self.phase = "idle"
+        if self.saved_timers:
+            self._resume_background_work()
+        if not silent:
+            self.launcher.statusBar().showMessage("Плановое завершение отменено", 5000)
+
+    def _finish_shutdown(self):
+        if self.phase == "finishing":
+            return
+        if self._pending_alive():
+            return
+        if os.name != "nt":
+            self._cancel_after_stopping()
+            return
+        root = Path(__file__).resolve().parent
+        log_dir = root / "Data" / "Logs"
+        try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log_path = log_dir / "choice_shutdown.log"
+            helper = (
+                "import ctypes,subprocess,sys\n"
+                "pid=int(sys.argv[1]); log=sys.argv[2]\n"
+                "try:\n"
+                " k=ctypes.WinDLL('kernel32',use_last_error=True)\n"
+                " h=k.OpenProcess(0x00100000,False,pid)\n"
+                " if h:\n"
+                "  try: k.WaitForSingleObject(h,0xFFFFFFFF)\n"
+                "  finally: k.CloseHandle(h)\n"
+                " r=subprocess.run(['shutdown.exe','/s','/t','0','/c','Плановое завершение Choice'],"
+                "capture_output=True,creationflags=0x08000000)\n"
+                " with open(log,'a',encoding='utf-8') as f: f.write('shutdown exit='+str(r.returncode)+'\\n')\n"
+                "except Exception as e:\n"
+                " with open(log,'a',encoding='utf-8') as f: f.write('shutdown error='+repr(e)+'\\n')\n"
+            )
+            flags = (getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                     | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                     | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+            subprocess.Popen(
+                [sys.executable, "-c", helper, str(os.getpid()), str(log_path)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, close_fds=True,
+                creationflags=flags, cwd=str(root),
+            )
+        except Exception as exc:
+            self._cancel_after_stopping()
+            QMessageBox.warning(self.launcher, "Плановое завершение",
+                                "Не удалось подготовить выключение Windows. "
+                                "Choice останется открытым.\n" + str(exc)[:300])
+            return
+
+        self.phase = "finishing"
+        self.plan = None
+        self.timer.stop()
+        if self.dialog is not None:
+            self.dialog.close()
+            self.dialog = None
+        self.countdown_label = None
+        try:
+            self.launcher._save_settings()
+        except Exception:
+            pass
+        try:
+            self.launcher._unregister_global_hotkeys()
+        except Exception:
+            pass
+        try:
+            if getattr(self.launcher, "tray", None):
+                self.launcher.tray.hide()
+        except Exception:
+            pass
+        self.launcher._allow_quit = True
+        self.launcher.close()
