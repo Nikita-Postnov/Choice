@@ -8,7 +8,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QDateTime, QTimer
+from PySide6.QtCore import QDateTime, QProcess, QTimer, Qt
 from PySide6.QtWidgets import (
     QComboBox, QDateTimeEdit, QDialog, QDialogButtonBox, QFormLayout,
     QLabel, QMessageBox, QPushButton, QSpinBox, QVBoxLayout,
@@ -41,7 +41,7 @@ class ChoiceShutdownManager:
         result = []
         for rid, process in list(getattr(self.launcher, "processes", {}).items()):
             try:
-                if process and process.state() != process.NotRunning:
+                if process and process.state() != QProcess.NotRunning:
                     info = self.launcher.proc_info.get(rid, {})
                     result.append((rid, process, info))
             except RuntimeError:
@@ -228,7 +228,7 @@ class ChoiceShutdownManager:
         if mode == "script":
             rid = self.plan["run_id"]
             process = self.launcher.processes.get(rid)
-            return process is None or process.state() == process.NotRunning
+            return process is None or process.state() == QProcess.NotRunning
         if mode == "all":
             return not self._running()
         return False
@@ -308,7 +308,8 @@ class ChoiceShutdownManager:
         self.phase = "warning"
         self.dialog = QDialog(self.launcher)
         self.dialog.setWindowTitle("Плановое завершение Windows")
-        self.dialog.setWindowModality(0)
+        self.dialog.setWindowModality(Qt.NonModal)
+        self.dialog.setWindowFlag(Qt.WindowCloseButtonHint, False)
         layout = QVBoxLayout(self.dialog)
         self.countdown_label = QLabel(self.dialog)
         self.countdown_label.setWordWrap(True)
@@ -371,7 +372,7 @@ class ChoiceShutdownManager:
         for item in self.pending:
             process = item["process"]
             try:
-                if process and process.state() != process.NotRunning:
+                if process and process.state() != QProcess.NotRunning:
                     return True
             except RuntimeError:
                 pass
@@ -397,7 +398,7 @@ class ChoiceShutdownManager:
             process = item["process"]
             alive = False
             try:
-                alive = bool(process and process.state() != process.NotRunning)
+                alive = bool(process and process.state() != QProcess.NotRunning)
             except RuntimeError:
                 pass
             family = [child for child in item["family"] if self._family_alive([child])]
@@ -422,6 +423,7 @@ class ChoiceShutdownManager:
         box.setInformativeText("\n".join(details[:20]) or "Оставшиеся процессы не удалось определить.")
         wait_button = box.addButton("Подождать ещё 30 секунд", QMessageBox.AcceptRole)
         force_button = box.addButton("Принудительно завершить", QMessageBox.DestructiveRole)
+        force_button.setEnabled(not self.force_used)
         cancel_button = box.addButton("Отменить выключение", QMessageBox.RejectRole)
         box.setDefaultButton(wait_button)
         box.exec()
@@ -435,7 +437,7 @@ class ChoiceShutdownManager:
             for item in self.pending:
                 process = item["process"]
                 try:
-                    if process and process.state() != process.NotRunning:
+                    if process and process.state() != QProcess.NotRunning:
                         process.kill()
                 except Exception:
                     pass
@@ -443,7 +445,7 @@ class ChoiceShutdownManager:
             self.phase = "stopping"
             self.stop_deadline = time.monotonic() + 10
             return
-        if clicked is cancel_button:
+        if clicked is cancel_button or clicked is None:
             self._cancel_after_stopping()
 
     def _cancel_after_stopping(self):
@@ -513,7 +515,14 @@ class ChoiceShutdownManager:
                 creationflags=flags, cwd=str(root),
             )
         except Exception as exc:
-            self._cancel_after_stopping()
+            if self.dialog is not None:
+                self.dialog.close()
+                self.dialog = None
+            self.countdown_label = None
+            self.timer.stop()
+            self.plan = None
+            self.phase = "idle"
+            self._resume_background_work()
             QMessageBox.warning(self.launcher, "Плановое завершение",
                                 "Не удалось подготовить выключение Windows. "
                                 "Choice останется открытым.\n" + str(exc)[:300])
