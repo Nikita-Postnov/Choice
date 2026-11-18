@@ -2825,6 +2825,7 @@ class FriendlyLauncher(QMainWindow):
         self.proc_counter = 0
         self.all_scripts = []
         self._allow_quit = False
+        self._planned_shutdown_active = False
         self._manually_stopped = set()
         self._pending_restarts = {}
         self._watchdog_failures = {}
@@ -3267,6 +3268,9 @@ class FriendlyLauncher(QMainWindow):
         return super().event(event)
 
     def _tray_hide_window(self) -> None:
+        if self._planned_shutdown_active:
+            self.statusBar().showMessage("Choice завершает работу; сворачивание временно недоступно.", 5000)
+            return
         self.hide()
 
     def _tray_quit(self) -> None:
@@ -3313,6 +3317,12 @@ class FriendlyLauncher(QMainWindow):
             return
 
     def closeEvent(self, event) -> None:
+        if self._planned_shutdown_active and not self._allow_quit:
+            self.show()
+            self.raise_()
+            self.activateWindow()
+            event.ignore()
+            return
         if not self._allow_quit:
             # Крестик — сворачиваем в трей, процессы продолжают работать
             try:
@@ -3457,7 +3467,7 @@ class FriendlyLauncher(QMainWindow):
         return ids
 
     def _update_stop_enabled(self) -> None:
-        has_selected = bool(self._selected_run_ids())
+        has_selected = bool(self._selected_run_ids()) and not self._planned_shutdown_active
         self.stop_button.setEnabled(has_selected)
         self.action_stop.setEnabled(has_selected)
 
@@ -5188,7 +5198,7 @@ class FriendlyLauncher(QMainWindow):
     # Автозапуск
     # ------------------------------------------------------------
     def _start_script_direct(self, script: str, clear_output: bool, *, autostart: bool = False) -> None:
-        if self._allow_quit:
+        if self._allow_quit or self._planned_shutdown_active:
             return
         script = (script or "").strip()
         if not script:
@@ -6304,7 +6314,7 @@ class FriendlyLauncher(QMainWindow):
     # Запуск / остановка
     # ------------------------------------------------------------
     def run_script(self) -> None:
-        if self._allow_quit:
+        if self._allow_quit or self._planned_shutdown_active:
             self.statusBar().showMessage("Запуск заблокирован: Choice завершает работу.", 5000)
             return
         ok, msg = self._validate_before_run()
@@ -6696,12 +6706,12 @@ class FriendlyLauncher(QMainWindow):
             shutdown_manager.process_finished(rid)
         self._remove_run_item(rid)
         restart = self._pending_restarts.pop(rid, None)
-        if restart and not self._allow_quit:
+        if restart and not self._allow_quit and not self._planned_shutdown_active:
             QTimer.singleShot(350, lambda path=restart: self._start_script_direct(
                 path, clear_output=False))
 
         # Ограничение циклических падений: не более пяти за пять минут.
-        if script and not was_stopped and self._is_watchdog_enabled(script):
+        if script and not was_stopped and not self._planned_shutdown_active and self._is_watchdog_enabled(script):
             if exit_code == 0 and exit_status == QProcess.NormalExit:
                 self._watchdog_failures.pop(script, None)
             else:
@@ -6723,7 +6733,7 @@ class FriendlyLauncher(QMainWindow):
                     QTimer.singleShot(delay * 1000,
                         lambda name=script: (
                             self._start_script_direct(name, clear_output=False)
-                            if not self._allow_quit and not self._is_same_script_running(name)
+                            if not self._allow_quit and not self._planned_shutdown_active and not self._is_same_script_running(name)
                             and self._is_watchdog_enabled(name) else None))
 
     def _on_error(self, rid: int, err: QProcess.ProcessError) -> None:
