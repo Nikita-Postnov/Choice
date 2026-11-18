@@ -4293,11 +4293,12 @@ class FriendlyLauncher(QMainWindow):
         label = ("Выбран: " + Path(script).name) if script else "Скрипт не выбран"
         self.selected_script_indicator.setText(label)
         self.selected_script_indicator.setToolTip(script or "Выбери карточку приложения")
+        available = bool(script) and not self._planned_shutdown_active
         for action in (self.action_run, self.action_restart,
                        self.action_open_in_editor, self.action_check_requirements):
-            action.setEnabled(bool(script))
-        self.action_github_pull.setEnabled(bool(script) and not self._github_busy)
-        self.action_github_push.setEnabled(bool(script) and not self._github_busy)
+            action.setEnabled(available)
+        self.action_github_pull.setEnabled(available and not self._github_busy)
+        self.action_github_push.setEnabled(available and not self._github_busy)
         self._update_stop_enabled()
 
     def _choose_home_card(self) -> None:
@@ -6257,14 +6258,14 @@ class FriendlyLauncher(QMainWindow):
         self.statusBar().showMessage("", 1)
         self._update_star_button()
         self.preview_button.setEnabled(True)
-        self.run_button.setEnabled(True)
-        self.action_run.setEnabled(True)
+        self.run_button.setEnabled(not self._planned_shutdown_active)
+        self.action_run.setEnabled(not self._planned_shutdown_active)
         self._update_toolbar_selection()
 
     def _set_status_no_script(self) -> None:
         self.preview_button.setEnabled(False)
-        self.run_button.setEnabled(True)
-        self.action_run.setEnabled(True)
+        self.run_button.setEnabled(not self._planned_shutdown_active)
+        self.action_run.setEnabled(not self._planned_shutdown_active)
         self._update_toolbar_selection()
 
     def _copy_preview(self) -> None:
@@ -6422,8 +6423,8 @@ class FriendlyLauncher(QMainWindow):
         self._refresh_recent_list()
 
     def _set_running_ui(self, running: bool) -> None:
-        self.run_button.setEnabled(True)
-        self.action_run.setEnabled(True)
+        self.run_button.setEnabled(not self._planned_shutdown_active)
+        self.action_run.setEnabled(not self._planned_shutdown_active)
         self._update_stop_enabled()
 
     def stop_script(self) -> None:
