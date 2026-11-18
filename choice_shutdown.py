@@ -582,6 +582,7 @@ class ChoiceShutdownManager:
                 " if h:\n"
                 "  try: k.WaitForSingleObject(h,0xFFFFFFFF)\n"
                 "  finally: k.CloseHandle(h)\n"
+                " elif ctypes.get_last_error()!=87: raise OSError(ctypes.get_last_error())\n"
                 " r=subprocess.run(['shutdown.exe','/s','/t','0','/c','Плановое завершение Choice'],"
                 "capture_output=True,creationflags=0x08000000)\n"
                 " with open(log,'a',encoding='utf-8') as f: f.write('shutdown exit='+str(r.returncode)+'\\n')\n"
