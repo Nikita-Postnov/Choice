@@ -179,14 +179,15 @@ class ChoiceShutdownManager:
         elif mode == "script":
             rid = script.currentData()
             selected = next((row for row in running if row[0] == rid), None)
-            if selected is None:
+            if (selected is None or selected[1].state() == QProcess.NotRunning
+                    or rid not in self.launcher.processes):
                 QMessageBox.warning(self.launcher, "Плановое завершение",
                                     "Выбранный скрипт уже не работает. Обнови список и повтори.")
                 return
             plan["run_id"] = rid
             plan["script_name"] = Path(selected[2].get("script") or "Скрипт").name
         elif mode == "all":
-            if not running:
+            if not running or not self._running():
                 QMessageBox.information(self.launcher, "Плановое завершение",
                                         "Сначала запусти хотя бы один скрипт Choice.")
                 return
@@ -315,7 +316,7 @@ class ChoiceShutdownManager:
         self.countdown_label.setWordWrap(True)
         layout.addWidget(self.countdown_label)
         cancel = QPushButton("Отменить выключение", self.dialog)
-        cancel.clicked.connect(self._cancel_after_stopping)
+        cancel.clicked.connect(self.cancel)
         layout.addWidget(cancel)
         self.dialog.resize(460, 150)
         self.dialog.show()
