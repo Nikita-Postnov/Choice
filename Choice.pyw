@@ -3555,6 +3555,9 @@ class FriendlyLauncher(QMainWindow):
             self._append_error("Автоматизации: не удалось запустить сценарии: " + str(exc)[:200])
 
     def _choice_open_automations(self):
+        if self._planned_shutdown_active:
+            QMessageBox.information(self, "Автоматизации", "Choice уже завершает работу.")
+            return
         try:
             self._choice_get_automations().open()
         except Exception as exc:
@@ -3564,6 +3567,9 @@ class FriendlyLauncher(QMainWindow):
             self._append_error("Автоматизации: " + str(exc)[:200])
 
     def _choice_open_cleanup(self):
+        if self._planned_shutdown_active:
+            QMessageBox.information(self, "Безопасная очистка", "Choice уже завершает работу.")
+            return
         try:
             from choice_maintenance import open_cleanup
             open_cleanup(self)
@@ -5445,6 +5451,9 @@ class FriendlyLauncher(QMainWindow):
             self._clear_icon_for_current_script()
 
     def _self_update_start(self) -> None:
+        if self._planned_shutdown_active:
+            QMessageBox.information(self, "Обновление Choice", "Сначала отмени плановое завершение.")
+            return
         if self._self_update_busy or self._github_busy or self._bulk_busy:
             QMessageBox.information(self, "Обновление Choice", "Дождись завершения текущей операции GitHub.")
             return
@@ -5591,6 +5600,9 @@ class FriendlyLauncher(QMainWindow):
         self._tray_quit()
 
     def _bulk_update_start(self) -> None:
+        if self._planned_shutdown_active:
+            QMessageBox.information(self, "Обновления", "Сначала отмени плановое завершение.")
+            return
         if self._bulk_busy or self._github_busy or self._self_update_busy:
             QMessageBox.information(self, "Обновления", "Дождись завершения текущей операции.")
             return
@@ -5791,6 +5803,9 @@ class FriendlyLauncher(QMainWindow):
         return True
 
     def _github_start(self, operation: str) -> None:
+        if self._planned_shutdown_active:
+            QMessageBox.information(self, "GitHub", "Сначала отмени плановое завершение.")
+            return
         if self._github_busy or self._self_update_busy or self._bulk_busy:
             QMessageBox.information(self, "GitHub", "Предыдущее действие ещё выполняется.")
             return
