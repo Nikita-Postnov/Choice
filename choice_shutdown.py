@@ -15,6 +15,16 @@ from PySide6.QtWidgets import (
 )
 
 
+class _ShutdownProgressDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.allow_reject = False
+
+    def reject(self):
+        if self.allow_reject:
+            super().reject()
+
+
 class ChoiceShutdownManager:
     """Плановое выключение Windows с контролируемым завершением процессов Choice."""
 
@@ -372,7 +382,7 @@ class ChoiceShutdownManager:
         self.launcher.show()
         self.launcher.raise_()
         self.launcher.activateWindow()
-        self.dialog = QDialog(self.launcher)
+        self.dialog = _ShutdownProgressDialog(self.launcher)
         self.dialog.setWindowTitle("Плановое завершение Windows")
         self.dialog.setWindowModality(Qt.NonModal)
         self.dialog.setWindowFlag(Qt.WindowCloseButtonHint, False)
@@ -540,6 +550,7 @@ class ChoiceShutdownManager:
 
     def _cancel_after_stopping(self):
         if self.dialog is not None:
+            self.dialog.allow_reject = True
             self.dialog.close()
             self.dialog = None
         self.countdown_label = None
@@ -560,6 +571,7 @@ class ChoiceShutdownManager:
         if self.phase not in ("waiting", "warning"):
             return
         if self.dialog is not None:
+            self.dialog.allow_reject = True
             self.dialog.close()
             self.dialog = None
         self.countdown_label = None
@@ -643,6 +655,7 @@ class ChoiceShutdownManager:
         self.plan = None
         self.timer.stop()
         if self.dialog is not None:
+            self.dialog.allow_reject = True
             self.dialog.close()
             self.dialog = None
         self.countdown_label = None
