@@ -40,6 +40,7 @@ class ChoiceShutdownManager:
         self.cancel_button = None
         self.warning_deadline = 0.0
         self.stop_deadline = 0.0
+        self.terminate_deadline = 0.0
         self.pending = []
         self.observed_families = {}
         self.observed_names = {}
@@ -437,14 +438,11 @@ class ChoiceShutdownManager:
                 "rid": rid, "process": process, "pid": pid,
                 "family": list(family.values()),
                 "name": Path(info.get("script") or "Скрипт").name,
+                "terminate_sent": False,
             })
             self.launcher._manually_stopped.add(rid)
             try:
                 process.write(b"\x03")
-            except Exception:
-                pass
-            try:
-                process.terminate()
             except Exception:
                 pass
         for rid, family in self.observed_families.items():
@@ -456,7 +454,9 @@ class ChoiceShutdownManager:
                     "rid": rid, "process": None, "pid": 0, "family": alive,
                     "name": self.observed_names.get(rid, "Дочерний процесс"),
                 })
-        self.stop_deadline = time.monotonic() + self.plan["grace_seconds"]
+        stop_started = time.monotonic()
+        self.terminate_deadline = stop_started + 2
+        self.stop_deadline = stop_started + self.plan["grace_seconds"]
         if self.countdown_label:
             self.countdown_label.setText("Ожидание штатного завершения скриптов…")
         if not self._pending_alive():
@@ -490,7 +490,20 @@ class ChoiceShutdownManager:
         if not self._pending_alive():
             self._finish_shutdown()
             return
-        remaining = max(0, math.ceil(self.stop_deadline - time.monotonic()))
+        now = time.monotonic()
+        if now >= self.terminate_deadline:
+            for item in self.pending:
+                process = item["process"]
+                if item.get("terminate_sent") or process is None:
+                    continue
+                try:
+                    if process.state() != QProcess.NotRunning:
+                        process.terminate()
+                except Exception:
+                    pass
+                item["terminate_sent"] = True
+            self.terminate_deadline = float("inf")
+        remaining = max(0, math.ceil(self.stop_deadline - now))
         if self.countdown_label:
             self.countdown_label.setText(
                 f"Ожидание штатного завершения скриптов: осталось {remaining} сек."
@@ -536,6 +549,7 @@ class ChoiceShutdownManager:
         clicked = box.clickedButton()
         if clicked is wait_button:
             self.phase = "stopping"
+            self.terminate_deadline = float("inf")
             self.stop_deadline = time.monotonic() + 30
             return
         if clicked is force_button:
@@ -549,6 +563,7 @@ class ChoiceShutdownManager:
                     pass
                 self.launcher._kill_family(item["family"])
             self.phase = "stopping"
+            self.terminate_deadline = float("inf")
             self.stop_deadline = time.monotonic() + 10
             return
         if clicked is cancel_button or clicked is None:
