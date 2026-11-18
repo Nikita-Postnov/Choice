@@ -23,13 +23,15 @@ class ChoiceShutdownManager:
         self.plan = None
         self.phase = "idle"
         self.timer = QTimer(launcher)
-        self.timer.setInterval(1000)
+        self.timer.setInterval(500)
         self.timer.timeout.connect(self.tick)
         self.dialog = None
         self.countdown_label = None
         self.warning_deadline = 0.0
         self.stop_deadline = 0.0
         self.pending = []
+        self.observed_families = {}
+        self.observed_names = {}
         self.saved_timers = {}
         self.force_used = False
 
@@ -47,6 +49,37 @@ class ChoiceShutdownManager:
             except RuntimeError:
                 continue
         return result
+
+    def observe_process(self, rid):
+        process = self.launcher.processes.get(rid)
+        info = self.launcher.proc_info.get(rid, {})
+        try:
+            pid = int(process.processId()) if process else int(info.get("pid", 0))
+        except (RuntimeError, TypeError, ValueError):
+            pid = int(info.get("pid", 0) or 0)
+        if not pid:
+            return
+        try:
+            children = self.launcher._own_family(pid)
+        except Exception:
+            children = []
+        family = self.observed_families.setdefault(rid, {})
+        for child in children:
+            try:
+                family[int(child.pid)] = child
+            except Exception:
+                continue
+        self.observed_names[rid] = Path(info.get("script") or "Скрипт").name
+
+    def _observe_families(self):
+        for rid, _process, _info in self._running():
+            self.observe_process(rid)
+        for item in self.pending:
+            known = {int(child.pid): child for child in item["family"]
+                     if getattr(child, "pid", None) is not None}
+            for pid, child in self.observed_families.get(item["rid"], {}).items():
+                known[pid] = child
+            item["family"] = list(known.values())
 
     def _format_plan(self):
         if not self.plan:
@@ -235,12 +268,18 @@ class ChoiceShutdownManager:
         return False
 
     def process_finished(self, rid):
-        if (self.phase == "waiting" and self.plan
-                and self.plan.get("trigger") == "script"
-                and self.plan.get("run_id") == rid):
+        self.observe_process(rid)
+        if self.phase != "waiting" or not self.plan:
+            return
+        mode = self.plan.get("trigger")
+        if mode == "script" and self.plan.get("run_id") == rid:
+            self._trigger_reached()
+        elif mode == "all" and not self._running():
             self._trigger_reached()
 
     def tick(self):
+        if self.plan:
+            self._observe_families()
         if self.phase == "waiting" and self._condition_met():
             self._trigger_reached()
         elif self.phase == "warning":
@@ -332,16 +371,25 @@ class ChoiceShutdownManager:
         if self.phase != "warning":
             return
         self.phase = "stopping"
+        self._observe_families()
         self.pending = []
+        active_ids = set()
         for rid, process, info in self._running():
+            active_ids.add(rid)
             try:
                 pid = int(process.processId())
             except (RuntimeError, TypeError, ValueError):
                 pid = 0
-            family = self.launcher._own_family(pid) if pid else []
+            family = dict(self.observed_families.get(rid, {}))
+            if pid:
+                for child in self.launcher._own_family(pid):
+                    try:
+                        family[int(child.pid)] = child
+                    except Exception:
+                        continue
             self.pending.append({
                 "rid": rid, "process": process, "pid": pid,
-                "family": family,
+                "family": list(family.values()),
                 "name": Path(info.get("script") or "Скрипт").name,
             })
             self.launcher._manually_stopped.add(rid)
@@ -353,6 +401,15 @@ class ChoiceShutdownManager:
                 process.terminate()
             except Exception:
                 pass
+        for rid, family in self.observed_families.items():
+            if rid in active_ids:
+                continue
+            alive = [child for child in family.values() if self._family_alive([child])]
+            if alive:
+                self.pending.append({
+                    "rid": rid, "process": None, "pid": 0, "family": alive,
+                    "name": self.observed_names.get(rid, "Дочерний процесс"),
+                })
         self.stop_deadline = time.monotonic() + self.plan["grace_seconds"]
         if self.countdown_label:
             self.countdown_label.setText("Ожидание штатного завершения скриптов…")
@@ -407,7 +464,7 @@ class ChoiceShutdownManager:
                 lines.append(f"{item['name']} · PID {item['pid']}")
             for child in family:
                 try:
-                    lines.append(f"  └ {child.name()} · PID {child.pid()}")
+                    lines.append(f"  └ {child.name()} · PID {child.pid}")
                 except Exception:
                     lines.append("  └ дочерний процесс Choice")
         return lines
@@ -457,6 +514,9 @@ class ChoiceShutdownManager:
         self.timer.stop()
         self.plan = None
         self.phase = "idle"
+        self.observed_families.clear()
+        self.observed_names.clear()
+        self.pending = []
         self._resume_background_work()
         message = "Выключение отменено. Уже завершившиеся скрипты автоматически не перезапускаются."
         self.launcher.statusBar().showMessage(message, 10000)
@@ -473,6 +533,9 @@ class ChoiceShutdownManager:
         self.timer.stop()
         self.plan = None
         self.phase = "idle"
+        self.observed_families.clear()
+        self.observed_names.clear()
+        self.pending = []
         if self.saved_timers:
             self._resume_background_work()
         if not silent:
@@ -530,6 +593,9 @@ class ChoiceShutdownManager:
             return
 
         self.phase = "finishing"
+        self.observed_families.clear()
+        self.observed_names.clear()
+        self.pending = []
         self.plan = None
         self.timer.stop()
         if self.dialog is not None:
