@@ -56,6 +56,7 @@ def manager_for(launcher):
     manager.countdown_label = None
     manager.warning_deadline = 0
     manager.stop_deadline = 0
+    manager.terminate_deadline = 0
     manager.pending = []
     manager.observed_families = {}
     manager.observed_names = {}
@@ -104,10 +105,25 @@ class ChoiceShutdownTests(unittest.TestCase):
         manager.phase = "warning"
         manager._begin_stopping()
         self.assertEqual(process.writes, [b"\x03"])
-        self.assertTrue(process.terminated)
+        self.assertFalse(process.terminated)
         self.assertFalse(process.killed)
         self.assertIn(7, launcher._manually_stopped)
         self.assertEqual(manager.phase, "stopping")
+
+    def test_os_terminate_is_sent_only_after_initial_graceful_window(self):
+        process = FakeProcess()
+        manager = manager_for(FakeLauncher({7: process}))
+        manager.pending = [{
+            "rid": 7, "process": process, "pid": 123,
+            "family": [], "name": "7.py", "terminate_sent": False,
+        }]
+        manager.phase = "stopping"
+        manager.terminate_deadline = time.monotonic() - 1
+        manager.stop_deadline = time.monotonic() + 20
+        manager.countdown_label = None
+        manager._poll_stopping()
+        self.assertTrue(process.terminated)
+        self.assertFalse(process.killed)
 
     def test_process_timeout_does_not_force_kill_automatically(self):
         process = FakeProcess()
