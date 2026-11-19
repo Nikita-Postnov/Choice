@@ -2,13 +2,19 @@
 from __future__ import annotations
 import argparse
 import ast
+import base64
 import ctypes
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
+import urllib.request
+import uuid
 
 def validate_source(data: bytes) -> None:
     if not data or len(data) > 15_000_000:
@@ -71,6 +77,72 @@ def update_log(root: Path, message: str) -> None:
         pass
 
 
+class _DpapiBlob(ctypes.Structure):
+    _fields_ = [("cbData", ctypes.c_ulong), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+
+def _read_saved_token() -> str:
+    if os.name != "nt":
+        return ""
+    location = Path(os.environ.get("LOCALAPPDATA") or
+                    (Path.home() / "AppData" / "Local")) / "Choice" / "github_token.dpapi"
+    try:
+        encrypted = location.read_bytes()
+        from ctypes import wintypes
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+        buffer = ctypes.create_string_buffer(encrypted, len(encrypted))
+        blob_in = _DpapiBlob(len(encrypted), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char)))
+        blob_out = _DpapiBlob()
+        crypt32.CryptUnprotectData.argtypes = [
+            ctypes.POINTER(_DpapiBlob), ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(_DpapiBlob)]
+        crypt32.CryptUnprotectData.restype = wintypes.BOOL
+        if not crypt32.CryptUnprotectData(ctypes.byref(blob_in), None, None, None, None,
+                                          0x1, ctypes.byref(blob_out)):
+            return ""
+        try:
+            return ctypes.string_at(blob_out.pbData, blob_out.cbData).decode("utf-8").strip()
+        finally:
+            kernel32.LocalFree(ctypes.cast(blob_out.pbData, ctypes.c_void_p))
+    except (OSError, ValueError, UnicodeError, AttributeError):
+        return ""
+
+
+def fetch_optional_module(name: str) -> bytes | None:
+    """Получает только разрешённый bootstrap-модуль из приватного Choice repo."""
+    if name not in OPTIONAL_BOOTSTRAP_MODULES:
+        raise ValueError("Недопустимый bootstrap-модуль")
+    token = _read_saved_token()
+    if not token:
+        return None
+    query = urllib.parse.urlencode({"ref": "main", "_choice_request": uuid.uuid4().hex})
+    url = ("https://api.github.com/repos/Nikita-Postnov/Choice/contents/"
+           + urllib.parse.quote(name, safe="") + "?" + query)
+    request = urllib.request.Request(url, headers={
+        "Accept": "application/vnd.github+json",
+        "Authorization": "Bearer " + token,
+        "User-Agent": "Choice-Self-Update",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Cache-Control": "no-cache, no-store, max-age=0",
+        "Pragma": "no-cache",
+    })
+    with urllib.request.urlopen(request, timeout=20) as response:
+        payload = json.loads(response.read(10_000_000).decode("utf-8"))
+    if not isinstance(payload, dict) or payload.get("type") != "file" or payload.get("encoding") != "base64":
+        raise ValueError("GitHub не вернул обычный файл bootstrap-модуля")
+    data = base64.b64decode(payload.get("content", ""), validate=False)
+    if not data or len(data) > 8_000_000:
+        raise ValueError("Некорректный размер bootstrap-модуля")
+    blob_sha = hashlib.sha1(b"blob " + str(len(data)).encode("ascii") + b"\0" + data).hexdigest()
+    if blob_sha != payload.get("sha"):
+        raise ValueError("Контрольная сумма bootstrap-модуля не совпадает")
+    ast.parse(data.decode("utf-8-sig"), filename=name)
+    return data
+
+
 def prepare_extras(extras_dir: Path | None, root: Path):
     if extras_dir is None:
         return []
@@ -80,10 +152,17 @@ def prepare_extras(extras_dir: Path | None, root: Path):
         if source.is_symlink():
             raise ValueError("Символическая ссылка модуля обновления запрещена: " + name)
         if not source.is_file():
-            if name in OPTIONAL_BOOTSTRAP_MODULES:
+            if name not in OPTIONAL_BOOTSTRAP_MODULES:
+                raise FileNotFoundError("Отсутствует модуль обновления: " + name)
+            try:
+                data = fetch_optional_module(name)
+            except Exception as exc:
+                update_log(root, "optional module fetch failed: " + name + ": " + str(exc))
+                data = None
+            if data is None:
                 continue
-            raise FileNotFoundError("Отсутствует модуль обновления: " + name)
-        data = source.read_bytes()
+        else:
+            data = source.read_bytes()
         validate_source(data)
         dest = root / name
         if dest.is_symlink():
