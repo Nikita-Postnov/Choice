@@ -86,12 +86,23 @@ class ChoiceFeatureUpdateTests(unittest.TestCase):
     def test_missing_module_blocks_update_without_touching_choice(self):
         (self.extras / MODULES[1]).unlink()
         module = helper_module()
-        with patch.object(module, "wait_for_exit", return_value=True), \
-             patch.object(module.subprocess, "Popen") as launch, \
-             patch.object(sys, "argv", self.argv()):
+        with patch.object(module, "wait_for_exit", return_value=True), patch.object(module.subprocess, "Popen") as launch, patch.object(sys, "argv", self.argv()):
             self.assertEqual(module.main(), 3)
         self.assertEqual(self.target.read_text(encoding="utf-8"), "print('old')\n")
-        launch.assert_not_called()
+        launch.assert_called_once()
+        self.assertEqual(launch.call_args.args[1], str(self.target))
+        self.assertEqual(launch.call_args.kwargs["env"]["CHOICE_SHOW_AFTER_UPDATE"], "1")
+
+    def test_preflight_failure_relaunches_original_choice(self):
+        module = helper_module()
+        with patch.object(module, "prepare_extras", side_effect=FileNotFoundError("missing required module")), patch.object(module, "wait_for_exit", return_value=True), patch.object(module.subprocess, "Popen") as launch, patch.object(sys, "argv", self.argv()):
+            self.assertEqual(module.main(), 3)
+        self.assertEqual(self.target.read_text(encoding="utf-8"), "print('old')\n")
+        launch.assert_called_once()
+        self.assertEqual(launch.call_args.args[1], str(self.target))
+        log = (self.root / "Data" / "choice_update" / "self_update.log").read_text(encoding="utf-8")
+        self.assertIn("preflight failed: missing required module", log)
+        self.assertIn("original Choice relaunched after preflight failure", log)
 
     def test_relaunch_failure_rolls_back_choice_and_modules(self):
         module = helper_module()
