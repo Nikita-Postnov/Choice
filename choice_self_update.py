@@ -57,6 +57,18 @@ def replace_with_backup(target: Path, staged: Path) -> Path:
     return backup
 
 EXTRA_MODULES = ("choice_automations.py", "choice_maintenance.py", "choice_shutdown.py")
+OPTIONAL_BOOTSTRAP_MODULES = frozenset({"choice_shutdown.py"})
+
+
+def update_log(root: Path, message: str) -> None:
+    """Сохраняет этапы самообновления: помощник запускается без консоли."""
+    try:
+        path = root / "Data" / "choice_update" / "self_update.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(time.strftime("%Y-%m-%d %H:%M:%S") + " " + str(message)[:1000] + "\n")
+    except OSError:
+        pass
 
 
 def prepare_extras(extras_dir: Path | None, root: Path):
@@ -65,7 +77,11 @@ def prepare_extras(extras_dir: Path | None, root: Path):
     prepared = []
     for name in EXTRA_MODULES:
         source = extras_dir / name
-        if source.is_symlink() or not source.is_file():
+        if source.is_symlink():
+            raise ValueError("Символическая ссылка модуля обновления запрещена: " + name)
+        if not source.is_file():
+            if name in OPTIONAL_BOOTSTRAP_MODULES:
+                continue
             raise FileNotFoundError("Отсутствует модуль обновления: " + name)
         data = source.read_bytes()
         validate_source(data)
@@ -111,49 +127,69 @@ def main() -> int:
     parser.add_argument("--runner", type=Path, required=True)
     parser.add_argument("--extras-dir", type=Path)
     args = parser.parse_args()
-    root = args.target.resolve(strict=True).parent
+    root = args.target.expanduser().resolve(strict=False).parent
+    update_log(root, "helper started; target=" + str(args.target) + "; pid=" + str(args.pid))
     try:
         prepared = prepare_extras(args.extras_dir, root)
         validate_source(args.staged.read_bytes())
+        if not args.target.is_file():
+            raise FileNotFoundError("Текущий Choice.pyw отсутствует")
+        if not args.runner.is_file():
+            raise FileNotFoundError("Python для повторного запуска не найден")
+        if args.extras_dir is not None:
+            for name in OPTIONAL_BOOTSTRAP_MODULES:
+                if not (args.extras_dir / name).is_file():
+                    update_log(root, "deferred optional module from legacy updater: " + name)
     except (OSError, ValueError, SyntaxError) as exc:
+        update_log(root, "preflight failed: " + str(exc))
         print("Проверка обновления не пройдена: " + str(exc), file=sys.stderr)
         return 3
+    update_log(root, "preflight passed; prepared modules=" + ",".join(p.name for p, _, _ in prepared))
     if not wait_for_exit(args.pid):
+        update_log(root, "old Choice process did not exit before timeout; update cancelled")
         print("Choice не завершился: обновление отменено", file=sys.stderr)
         return 2
+    update_log(root, "old Choice process exited")
     backup = None
     installed = []
     try:
         if args.target.read_bytes() != args.staged.read_bytes():
             backup = replace_with_backup(args.target, args.staged)
+            update_log(root, "Choice.pyw replaced; backup=" + str(backup))
         for target, data, old in prepared:
             temporary = target.with_name(target.name + ".next.tmp")
             try:
                 temporary.write_bytes(data)
                 os.replace(temporary, target)
                 installed.append((target, old))
+                update_log(root, "module installed: " + target.name)
             finally:
                 temporary.unlink(missing_ok=True)
         environment = os.environ.copy()
         environment["CHOICE_SHOW_AFTER_UPDATE"] = "1"
-        subprocess.Popen([str(args.runner), str(args.target)],
-                         cwd=str(root), close_fds=True, env=environment)
+        process = subprocess.Popen([str(args.runner), str(args.target)],
+                                   cwd=str(root), close_fds=True, env=environment)
+        update_log(root, "relaunch requested; pid=" + str(process.pid))
         return 0
     except Exception as exc:
+        update_log(root, "installation failed: " + str(exc))
         print("Не удалось установить обновление: " + str(exc), file=sys.stderr)
         try:
             rollback_extras(installed)
             if backup is not None:
                 shutil.copy2(backup, args.target)
+            update_log(root, "rollback completed")
         except OSError as restore_error:
+            update_log(root, "rollback failed: " + str(restore_error))
             print("Ошибка отката: " + str(restore_error), file=sys.stderr)
         try:
             environment = os.environ.copy()
             environment["CHOICE_SHOW_AFTER_UPDATE"] = "1"
-            subprocess.Popen([str(args.runner), str(args.target)],
-                             cwd=str(root), close_fds=True, env=environment)
-        except OSError:
-            pass
+            process = subprocess.Popen([str(args.runner), str(args.target)],
+                                       cwd=str(root), close_fds=True, env=environment)
+            update_log(root, "fallback relaunch requested; pid=" + str(process.pid))
+        except OSError as launch_error:
+            update_log(root, "fallback relaunch failed: " + str(launch_error))
         return 4
 
 
