@@ -33,6 +33,7 @@ class ChoiceFeatureUpdateTests(unittest.TestCase):
         self.staged = self.staging / "Choice.next.pyw"
         self.target.write_text("print('old')\n", encoding="utf-8")
         self.staged.write_text("print('new')\n", encoding="utf-8")
+        (self.root / "pythonw.exe").write_bytes(b"test runner")
         for name in MODULES:
             (self.extras / name).write_text("print('new module')\n", encoding="utf-8")
 
