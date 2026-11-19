@@ -65,6 +65,24 @@ class ChoiceFeatureUpdateTests(unittest.TestCase):
         launch.assert_called_once()
         self.assertEqual(launch.call_args.kwargs["env"]["CHOICE_SHOW_AFTER_UPDATE"], "1")
 
+    def test_legacy_stage_without_new_shutdown_module_still_replaces_and_relaunches(self):
+        # Previous Choice versions stage only automation and maintenance modules.
+        (self.extras / "choice_shutdown.py").unlink()
+        module = helper_module()
+        with patch.object(module, "wait_for_exit", return_value=True), \\
+             patch.object(module.subprocess, "Popen") as launch, \\
+             patch.object(sys, "argv", self.argv()):
+            self.assertEqual(module.main(), 0)
+        self.assertEqual(self.target.read_text(encoding="utf-8"), "print('new')\\n")
+        for name in MODULES[:2]:
+            self.assertEqual((self.root / name).read_text(encoding="utf-8"), "print('new module')\\n")
+        self.assertFalse((self.root / "choice_shutdown.py").exists())
+        launch.assert_called_once()
+        self.assertEqual(launch.call_args.kwargs["env"]["CHOICE_SHOW_AFTER_UPDATE"], "1")
+        log = (self.root / "Data" / "choice_update" / "self_update.log").read_text(encoding="utf-8")
+        self.assertIn("deferred optional module from legacy updater: choice_shutdown.py", log)
+        self.assertIn("relaunch requested; pid=", log)
+
     def test_missing_module_blocks_update_without_touching_choice(self):
         (self.extras / MODULES[1]).unlink()
         module = helper_module()
