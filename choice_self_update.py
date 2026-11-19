@@ -119,6 +119,13 @@ def rollback_extras(installed):
             os.replace(temp, target)
 
 
+def launch_choice(root: Path, target: Path, runner: Path):
+    environment = os.environ.copy()
+    environment["CHOICE_SHOW_AFTER_UPDATE"] = "1"
+    return subprocess.Popen([str(runner), str(target)],
+                            cwd=str(root), close_fds=True, env=environment)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", type=Path, required=True)
@@ -143,6 +150,15 @@ def main() -> int:
     except (OSError, ValueError, SyntaxError) as exc:
         update_log(root, "preflight failed: " + str(exc))
         print("Проверка обновления не пройдена: " + str(exc), file=sys.stderr)
+        if args.target.is_file() and args.runner.is_file():
+            if wait_for_exit(args.pid):
+                try:
+                    process = launch_choice(root, args.target, args.runner)
+                    update_log(root, "original Choice relaunched after preflight failure; pid=" + str(process.pid))
+                except OSError as launch_error:
+                    update_log(root, "original Choice relaunch failed: " + str(launch_error))
+            else:
+                update_log(root, "original Choice still running after preflight failure; duplicate launch skipped")
         return 3
     update_log(root, "preflight passed; prepared modules=" + ",".join(p.name for p, _, _ in prepared))
     if not wait_for_exit(args.pid):
@@ -165,10 +181,7 @@ def main() -> int:
                 update_log(root, "module installed: " + target.name)
             finally:
                 temporary.unlink(missing_ok=True)
-        environment = os.environ.copy()
-        environment["CHOICE_SHOW_AFTER_UPDATE"] = "1"
-        process = subprocess.Popen([str(args.runner), str(args.target)],
-                                   cwd=str(root), close_fds=True, env=environment)
+        process = launch_choice(root, args.target, args.runner)
         update_log(root, "relaunch requested; pid=" + str(process.pid))
         return 0
     except Exception as exc:
@@ -183,10 +196,7 @@ def main() -> int:
             update_log(root, "rollback failed: " + str(restore_error))
             print("Ошибка отката: " + str(restore_error), file=sys.stderr)
         try:
-            environment = os.environ.copy()
-            environment["CHOICE_SHOW_AFTER_UPDATE"] = "1"
-            process = subprocess.Popen([str(args.runner), str(args.target)],
-                                       cwd=str(root), close_fds=True, env=environment)
+            process = launch_choice(root, args.target, args.runner)
             update_log(root, "fallback relaunch requested; pid=" + str(process.pid))
         except OSError as launch_error:
             update_log(root, "fallback relaunch failed: " + str(launch_error))
