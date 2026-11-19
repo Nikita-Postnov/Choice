@@ -223,8 +223,9 @@ def main() -> int:
         if not args.runner.is_file():
             raise FileNotFoundError("Python для повторного запуска не найден")
         if args.extras_dir is not None:
+            prepared_names = {target.name for target, _, _ in prepared}
             for name in OPTIONAL_BOOTSTRAP_MODULES:
-                if not (args.extras_dir / name).is_file():
+                if name not in prepared_names and not (root / name).is_file():
                     update_log(root, "deferred optional module from legacy updater: " + name)
     except (OSError, ValueError, SyntaxError) as exc:
         update_log(root, "preflight failed: " + str(exc))
