@@ -69,13 +69,13 @@ class ChoiceFeatureUpdateTests(unittest.TestCase):
         # Previous Choice versions stage only automation and maintenance modules.
         (self.extras / "choice_shutdown.py").unlink()
         module = helper_module()
-        with patch.object(module, "wait_for_exit", return_value=True), \\
-             patch.object(module.subprocess, "Popen") as launch, \\
+        with patch.object(module, "wait_for_exit", return_value=True), \
+             patch.object(module.subprocess, "Popen") as launch, \
              patch.object(sys, "argv", self.argv()):
             self.assertEqual(module.main(), 0)
-        self.assertEqual(self.target.read_text(encoding="utf-8"), "print('new')\\n")
+        self.assertEqual(self.target.read_text(encoding="utf-8"), "print('new')\n")
         for name in MODULES[:2]:
-            self.assertEqual((self.root / name).read_text(encoding="utf-8"), "print('new module')\\n")
+            self.assertEqual((self.root / name).read_text(encoding="utf-8"), "print('new module')\n")
         self.assertFalse((self.root / "choice_shutdown.py").exists())
         launch.assert_called_once()
         self.assertEqual(launch.call_args.kwargs["env"]["CHOICE_SHOW_AFTER_UPDATE"], "1")
