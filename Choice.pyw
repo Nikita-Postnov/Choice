@@ -1269,6 +1269,137 @@ def choice_known_github_source(script: str) -> dict | None:
     return {"owner": "Nikita-Postnov", "repo": repo, "branch": "main", "path": remote}
 
 
+# Release-aware NP Notes: pin the entire package, never replace only notes_app.py.
+CHOICE_NOTES_RELEASE_URL = (
+    "https://raw.githubusercontent.com/Nikita-Postnov/CODE/main/"
+    "tools/np_notes_release.json"
+)
+
+
+def choice_notes_release_manifest(config: dict, token: str) -> dict | None:
+    if choice_bundle_root(config, "notes_app.py") != "Other_dev/noteapp":
+        return None
+    # The public manifest must never receive the user's private token.
+    headers = {"Accept": "application/json",
+               "User-Agent": "Choice-Notes-Release/1.0",
+               "Cache-Control": "no-cache", "Pragma": "no-cache"}
+    data = choice_github_request_json(CHOICE_NOTES_RELEASE_URL, headers,
+                                      100_000, "релиз NP Notes")
+    if (not isinstance(data, dict) or data.get("schema") != 1
+            or data.get("source_repository") != "Nikita-Postnov/CODE"
+            or data.get("source_directory") != "Other_dev"
+            or data.get("install_scope") != ["notes_app.py", "noteapp"]
+            or not re.fullmatch(r"[0-9a-f]{40}", str(data.get("source_commit", "")))):
+        raise ValueError("Недопустимый манифест релиза NP Notes")
+    entries = data.get("files")
+    if not isinstance(entries, list) or not 2 <= len(entries) <= CHOICE_BUNDLE_MAX_FILES:
+        raise ValueError("Неполный манифест NP Notes")
+    seen = set()
+    for item in entries:
+        if not isinstance(item, dict):
+            raise ValueError("Повреждённая запись релиза NP Notes")
+        relative = item.get("path")
+        digest = item.get("git_blob_sha")
+        if (not isinstance(relative, str) or not isinstance(digest, str)
+                or not re.fullmatch(r"[0-9a-f]{40}", digest)):
+            raise ValueError("Неверный SHA или путь в релизе NP Notes")
+        if relative != "notes_app.py":
+            choice_bundle_relative_path(relative)
+        key = relative.casefold()
+        if key in seen:
+            raise ValueError("Повторяющийся файл NP Notes")
+        seen.add(key)
+    for required in ("notes_app.py", "noteapp/__init__.py", "noteapp/app/__init__.py"):
+        if required not in seen:
+            raise ValueError("В релизе NP Notes отсутствует обязательный файл")
+    return data
+
+
+def choice_notes_release_inventory(script: str, manifest: dict) -> dict:
+    root = Path(script).parent
+    different = []
+    for item in manifest["files"]:
+        relative = item["path"]
+        target = root / relative
+        if target.is_symlink() or (target.exists() and not target.is_file()):
+            raise ValueError("Небезопасный локальный путь: " + relative)
+        if target.is_file() and choice_git_blob_sha(target.read_bytes()) == item["git_blob_sha"]:
+            continue
+        different.append(relative)
+    return {"checked": len(manifest["files"]),
+            "different": different, "commit": manifest["source_commit"]}
+
+
+def choice_notes_release_prepare(script: str, config: dict, token: str,
+                                 progress=None) -> tuple[dict[str, bytes], dict]:
+    manifest = choice_notes_release_manifest(config, token)
+    if manifest is None:
+        raise ValueError("Не настроен релиз NP Notes")
+    inventory = choice_notes_release_inventory(script, manifest)
+    root = Path(script).parent
+    files = {}
+    differences = set(inventory["different"])
+    for index, item in enumerate(manifest["files"], 1):
+        relative, sha = item["path"], item["git_blob_sha"]
+        if progress:
+            progress(index - 1, len(manifest["files"]), "NP Notes: " + relative)
+        if relative in differences:
+            payload = choice_github_blob(config, token, sha)
+        else:
+            payload = (root / relative).read_bytes()
+        if choice_git_blob_sha(payload) != sha:
+            raise ValueError("Не совпадает SHA NP Notes: " + relative)
+        if relative.endswith((".py", ".pyw")):
+            compile(payload.decode("utf-8-sig"), relative, "exec", dont_inherit=True)
+        files[relative] = payload
+    inventory["downloaded"] = len(differences)
+    if progress:
+        progress(len(files), len(files), "Все файлы NP Notes проверены")
+    return files, inventory
+
+
+def choice_notes_running() -> bool:
+    """Never update a Notes instance still running in the Windows tray."""
+    if os.name != "nt":
+        return False
+    try:
+        output = subprocess.check_output(
+            ["tasklist", "/FI", "IMAGENAME eq NP_Notes.exe", "/FO", "CSV", "/NH"],
+            stderr=subprocess.DEVNULL, timeout=8)
+        return '"np_notes.exe"' in output.decode("utf-8", errors="replace").casefold()
+    except (OSError, subprocess.SubprocessError):
+        return True
+
+
+def choice_notes_make_backup(script: str) -> Path:
+    """Verified Notes-only backup before replacing code. No credentials accessed."""
+    import datetime
+    root = Path(script).parent
+    source = root / "Data" / "Notes"
+    if source.is_symlink() or not source.is_dir():
+        raise ValueError("Не найдена безопасная папка заметок для резервирования")
+    destination = root / ".choice_backups" / (
+        "notes_data_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f"))
+    if destination.exists():
+        raise FileExistsError("Папка копии уже существует")
+    for item in source.rglob("*"):
+        if item.is_symlink():
+            raise ValueError("Символическая ссылка в папке заметок")
+    shutil.copytree(source, destination, symlinks=False)
+    count = 0
+    for item in source.rglob("*"):
+        if item.is_file():
+            count += 1
+            other = destination / item.relative_to(source)
+            if (not other.is_file() or other.is_symlink()
+                    or hashlib.sha256(item.read_bytes()).digest()
+                    != hashlib.sha256(other.read_bytes()).digest()):
+                raise OSError("Не прошла проверка резервной копии NP Notes")
+    if count < 1:
+        raise ValueError("Резервная копия заметок пуста")
+    return destination
+
+
 def choice_card_github_check(script: str, config: dict, token: str) -> dict:
     """Проверяем SHA локальных файлов, не скачивая пакет и не устанавливая обновления."""
     config = github_validate_config(config)
@@ -1277,6 +1408,14 @@ def choice_card_github_check(script: str, config: dict, token: str) -> dict:
         return {"state": "missing", "detail": "Локальный файл отсутствует: " + str(local)}
     source = "{owner}/{repo} · {branch} · {path}".format(**config)
     root = choice_bundle_root(config, script)
+    if root is not None:
+        manifest = choice_notes_release_manifest(config, token)
+        if manifest is not None:
+            info = choice_notes_release_inventory(script, manifest)
+            count = len(info["different"])
+            return {"state": "current" if count == 0 else "available",
+                    "detail": source + "\nРелиз: " + info["commit"][:12]
+                              + f"; файлов: {info['checked']}; отличается: {count}."}
     if root is None:
         remote = github_api_script(config, token)
         same = choice_git_blob_sha(local.read_bytes()) == remote["sha"]
@@ -1345,7 +1484,7 @@ def choice_bulk_prepare_update(script: str, config: dict, token: str) -> dict[st
     if not local.is_file():
         raise FileNotFoundError("Локальный скрипт отсутствует: " + str(local))
     if choice_bundle_root(config, script):
-        files = choice_fetch_github_bundle_incremental(config, token, script)
+        files, _info = choice_notes_release_prepare(script, config, token)
         if all((local.parent / relative).is_file()
                and (local.parent / relative).read_bytes() == content
                for relative, content in files.items()):
@@ -5678,7 +5817,10 @@ class FriendlyLauncher(QMainWindow):
         errors = result["errors"]
         current = result["current"]
         running = [script for script, _ in updates if self._is_same_script_running(script)]
-        blocked_editor = []
+        notes_blocked = [script for script, _ in updates
+                         if Path(script).name.casefold() == "notes_app.py"
+                         and (self._is_same_script_running(script) or choice_notes_running())]
+        blocked_editor = list(notes_blocked)
         if self._editor_file_path and self.code_editor.document().isModified():
             blocked_editor = [script for script, _ in updates
                               if script == self._editor_file_path]
@@ -5689,7 +5831,7 @@ class FriendlyLauncher(QMainWindow):
                 f"Найдены обновления: {len(updates)}\n"
                 f"Можно обновить: {len(ready)}")
         if blocked_editor:
-            info += "\n\nПропущены из-за несохранённых изменений редактора: " + ", ".join(
+            info += "\n\nПропущены: приложение работает или есть несохранённый редактор: " + ", ".join(
                 Path(path).name for path in blocked_editor)
         if errors:
             info += "\n\nОшибки проверки:\n" + "\n".join(errors[:8])
@@ -5747,6 +5889,11 @@ class FriendlyLauncher(QMainWindow):
                     failed.append(label + ": процесс не завершился, файлы не заменены")
                     continue
                 try:
+                    if Path(script).name.casefold() == "notes_app.py":
+                        if choice_notes_running():
+                            raise RuntimeError("Закрой NP Notes через трей до обновления")
+                        notes_backup = choice_notes_make_backup(script)
+                        self._append_output("> NP Notes: резервная копия: " + str(notes_backup))
                     _backup, count = choice_install_github_bundle(script, files)
                     if count:
                         succeeded.append(label)
@@ -5845,6 +5992,11 @@ class FriendlyLauncher(QMainWindow):
             self._github_token = token.strip()
             if self._github_token and not choice_token_save(self._github_token):
                 QMessageBox.warning(self, "GitHub", "Не удалось безопасно сохранить токен; потребуется повторный ввод.")
+        if operation == "push" and choice_bundle_root(config, script):
+            QMessageBox.warning(self, "GitHub · NP Notes",
+                "Отправка одного notes_app.py запрещена: NP Notes состоит из пакета. "
+                "Публикуй полный релиз через GitHub pull request.")
+            return
         if operation == "push" and not self._github_token:
             QMessageBox.warning(self, "GitHub", "Для отправки нужен токен GitHub с правом Contents: Read and write.")
             return
@@ -5881,11 +6033,9 @@ class FriendlyLauncher(QMainWindow):
         try:
             local_path = Path(script)
             if operation == "pull" and choice_bundle_root(config, script):
-                stats = {}
-                bundle = choice_fetch_github_bundle_incremental(
-                    config, token, script,
-                    progress=lambda done, total, label: self._github_signal.progress.emit(done, total, label),
-                    stats=stats)
+                bundle, stats = choice_notes_release_prepare(
+                    script, config, token,
+                    progress=lambda done, total, label: self._github_signal.progress.emit(done, total, label))
                 unchanged = all(
                     (local_path.parent / relative).is_file()
                     and (local_path.parent / relative).read_bytes() == content
@@ -5995,6 +6145,12 @@ class FriendlyLauncher(QMainWindow):
                     Path(script).name + ": обновление отменено; локальные файлы не изменены.",
                     "info")
                 return
+            if (Path(script).name.casefold() == "notes_app.py" and
+                    (self._is_same_script_running(script) or choice_notes_running())):
+                self._github_show_result("Закрой NP Notes через трей до обновления.", "info")
+                QMessageBox.information(self, "GitHub · NP Notes",
+                                        "Закрой NP Notes через трей. Файлы не изменены.")
+                return
             if self._is_same_script_running(script):
                 ids = self._run_ids_for_script(script)
                 if not ids:
@@ -6070,6 +6226,11 @@ class FriendlyLauncher(QMainWindow):
             import tempfile
             try:
                 if bundle:
+                    if path.name.casefold() == "notes_app.py":
+                        if choice_notes_running():
+                            raise RuntimeError("Закрой NP Notes через трей до обновления")
+                        notes_backup = choice_notes_make_backup(script)
+                        self._append_output("> NP Notes: резервная копия: " + str(notes_backup))
                     backup, changed = choice_install_github_bundle(script, bundle)
                     self._append_output(
                         "> GitHub: пакет " + path.name + " обновлён; файлов: "
