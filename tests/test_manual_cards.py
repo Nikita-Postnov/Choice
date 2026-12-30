@@ -253,7 +253,8 @@ class ManualChoiceCardsTests(unittest.TestCase):
         self.assertEqual(label.pixmap().toImage().pixelColor(18, 18), QColor("#ED2537"))
         stored = json.loads(self.config.read_text(encoding="utf-8"))
         self.assertTrue(stored["per_script_icon"])
-        self.assertEqual(choice.Settings.load(self.config).per_script_icon[str(self.script)], mapped)
+        with patch.object(choice, "app_folder", return_value=self.path):
+            self.assertEqual(choice.Settings.load(self.config).per_script_icon[str(self.script)], mapped)
 
     def test_reset_icon_updates_card_immediately_and_preserves_source(self):
         self.window._pin_home_card(str(self.script))

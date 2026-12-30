@@ -91,7 +91,8 @@ class GitHubCardComparisonTests(unittest.TestCase):
         }
         config = {"owner": "Nikita-Postnov", "repo": "CODE",
                   "branch": "main", "path": "Other_dev/notes_app.py"}
-        with patch.object(choice, "choice_github_directory",
+        with patch.object(choice, "choice_notes_release_manifest", return_value=None), \
+             patch.object(choice, "choice_github_directory",
                           side_effect=lambda _cfg, _token, path: listings[path]), \
              patch.object(choice, "choice_github_blob") as blob:
             self.assertEqual(choice.choice_card_github_check(str(primary), config, "")["state"], "current")

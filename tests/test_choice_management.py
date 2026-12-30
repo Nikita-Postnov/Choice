@@ -138,11 +138,13 @@ class ChoiceEditorAndProfilesTests(unittest.TestCase):
         self.window._editor_file_path = ""
         with patch.object(self.window, "_is_same_script_running", return_value=True), \
              patch.object(choice, "choice_install_github_bundle") as install, \
-             patch.object(choice.QMessageBox, "information") as message:
+             patch.object(choice.QMessageBox, "question", return_value=QMessageBox.No) as message, \
+             patch.object(self.window, "_stop_run_ids") as stop:
             self.window._bulk_update_finished(
                 {"updates": [(str(self.old), payload)], "current": [], "errors": []}, None)
         install.assert_not_called()
-        self.assertIn("Останови", message.call_args.args[2])
+        stop.assert_not_called()
+        self.assertIn("остановлены", message.call_args.args[2])
 
     def test_bulk_update_installs_verified_stopped_scripts(self):
         payload = {self.old.name: b"print('updated')\\n"}

@@ -26,7 +26,8 @@ class HomeActionButtonsSizeTests(unittest.TestCase):
             and all(isinstance(arg, ast.Constant) and isinstance(arg.value, int) for arg in node.args)
             and [arg.value for arg in node.args] == [230, 38]
         ]
-        self.assertEqual(len(fixed), 1)
+        # Отдельная кнопка органайзера тоже имеет тот же размер.
+        self.assertEqual(len(fixed), 2)
         loop = next(
             node for node in ast.walk(constructor)
             if isinstance(node, ast.For)

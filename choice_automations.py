@@ -66,7 +66,7 @@ class ChoiceAutomationManager:
         root = self.path.parent.parent.resolve(strict=False)
         internal = {root / name for name in (
             "Choice.pyw", "choice_automations.py", "choice_maintenance.py",
-            "choice_self_update.py",
+            "choice_self_update.py", "choice_shutdown.py",
         )}
         available = {}
         for value in candidates:
@@ -79,7 +79,9 @@ class ChoiceAutomationManager:
                 if path.suffix.lower() not in (".py", ".pyw") or path.is_symlink():
                     continue
                 resolved = path.resolve(strict=True)
-                if resolved.is_file() and resolved not in internal:
+                if (resolved.is_file() and resolved not in internal
+                        and not resolved.is_relative_to(root / "Data" / "choice_update")
+                        and ".choice_backups" not in resolved.parts):
                     available[str(resolved)] = resolved.name
             except (OSError, RuntimeError, ValueError):
                 continue
@@ -139,23 +141,38 @@ class ChoiceAutomationManager:
         for index, step in enumerate(rule["steps"][:12]):
             if not isinstance(step, dict):
                 continue
-            path = self.script_path(step.get("script", ""))
+            try:
+                value = step.get("script")
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError("Путь отсутствует")
+                path = self.script_path(value)
+            except (OSError, RuntimeError, ValueError):
+                self.launcher._append_error("Автоматизация: некорректный путь приложения")
+                continue
             if path not in targets:
                 self.launcher._append_error("Автоматизация: файл отсутствует в списке программ Choice")
                 continue
             action = step.get("action")
-            if action == "start":
-                QTimer.singleShot(index * 500,
-                    lambda p=path: self.launcher._start_script_direct(p, clear_output=False))
-            elif action == "stop":
-                QTimer.singleShot(index * 500,
-                    lambda p=path: self.launcher._stop_run_ids(
-                        self.launcher._run_ids_for_script(p))
-                    if self.launcher._run_ids_for_script(p) else None)
+            if action not in ("start", "stop"):
+                continue
+
+            def apply_step(p=path, op=action):
+                # За время ожидания файл мог исчезнуть из разрешённого списка.
+                if p not in self.targets():
+                    self.launcher._append_error("Автоматизация: приложение больше недоступно")
+                    return
+                if op == "start":
+                    self.launcher._start_script_direct(p, clear_output=False)
+                else:
+                    ids = self.launcher._run_ids_for_script(p)
+                    if ids:
+                        self.launcher._stop_run_ids(ids)
+
+            QTimer.singleShot(index * 500, apply_step)
 
     def startup(self):
         for rule in self.rules:
-            if isinstance(rule, dict) and rule.get("enabled") and rule.get("trigger") == "startup":
+            if isinstance(rule, dict) and rule.get("enabled") is True and rule.get("trigger") == "startup":
                 self.execute(rule)
 
     def tick(self):

@@ -24,6 +24,7 @@ def launcher():
     app._self_update_busy = False
     app._bulk_busy = False
     app._allow_quit = False
+    app._planned_shutdown_active = False
     app._github_pending_update = None
     app._github_stop_wait_checks = 0
     app._editor_file_path = ""

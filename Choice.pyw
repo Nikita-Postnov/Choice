@@ -155,7 +155,7 @@ def choice_fetch_required_modules(config: dict, token: str) -> dict[str, bytes]:
     modules = {}
     for name in CHOICE_REQUIRED_MODULES:
         content = github_api_script(dict(config, path=name), token, fresh=True)["content"]
-        ast.parse(content.decode("utf-8-sig"), filename=name)
+        compile(content.decode("utf-8-sig"), name, "exec", dont_inherit=True)
         modules[name] = content
     return modules
 
@@ -3412,7 +3412,7 @@ class FriendlyLauncher(QMainWindow):
             return
         self.hide()
 
-    def _tray_quit(self) -> None:
+    def _tray_quit(self, *, editor_confirmed: bool = False) -> None:
         shutdown_manager = getattr(self, "_choice_shutdown", None)
         if shutdown_manager is not None and shutdown_manager.active:
             if shutdown_manager.phase != "waiting":
@@ -3428,7 +3428,7 @@ class FriendlyLauncher(QMainWindow):
             if answer != QMessageBox.Yes:
                 return
             shutdown_manager.cancel(silent=True)
-        if not self._editor_confirm_discard():
+        if not editor_confirmed and not self._editor_confirm_discard():
             return
         self._unregister_global_hotkeys()
         self._allow_quit = True
@@ -5591,7 +5591,8 @@ class FriendlyLauncher(QMainWindow):
             self._clear_icon_for_current_script()
 
     def _self_update_start(self) -> None:
-        if self._planned_shutdown_active:
+        manager = getattr(self, "_choice_shutdown", None)
+        if self._planned_shutdown_active or (manager is not None and manager.active):
             QMessageBox.information(self, "Обновление Choice", "Сначала отмени плановое завершение.")
             return
         if self._self_update_busy or self._github_busy or self._bulk_busy:
@@ -5602,11 +5603,11 @@ class FriendlyLauncher(QMainWindow):
             token, ok = QInputDialog.getText(
                 self, "GitHub · доступ",
                 "Токен GitHub с правом Contents: Read (для синхронизации скриптов — Read and write).\n"
-                "Токен будет защищён средствами Windows:", QLineEdit.Password)
-            if not ok or not token.strip():
+                "Для публичного Choice поле можно оставить пустым. Токен будет защищён средствами Windows:", QLineEdit.Password)
+            if not ok:
                 return
             token = token.strip()
-            if not choice_token_save(token):
+            if token and not choice_token_save(token):
                 QMessageBox.warning(self, "GitHub", "Не удалось безопасно сохранить токен; потребуется повторный ввод.")
         self._self_update_busy = True
         self.action_choice_update.setEnabled(False)
@@ -5634,11 +5635,11 @@ class FriendlyLauncher(QMainWindow):
             if local_sha256 == remote_sha256 and not changed_modules:
                 self._self_update_signal.finished.emit({"unchanged": True}, None)
                 return
-            ast.parse(remote["content"].decode("utf-8-sig"), filename="Choice.pyw")
+            compile(remote["content"].decode("utf-8-sig"), "Choice.pyw", "exec", dont_inherit=True)
             helper_cfg = dict(config, path="choice_self_update.py")
             self._self_update_signal.progress.emit(2, 3, "Получаю помощник обновления…")
             helper = github_api_script(helper_cfg, token, fresh=True)["content"]
-            ast.parse(helper.decode("utf-8-sig"), filename="choice_self_update.py")
+            compile(helper.decode("utf-8-sig"), "choice_self_update.py", "exec", dont_inherit=True)
             staging = root / "Data" / "choice_update"
             staging.mkdir(parents=True, exist_ok=True)
             staged_choice = staging / "Choice.next.pyw"
@@ -5719,6 +5720,10 @@ class FriendlyLauncher(QMainWindow):
             return
         if not self._editor_confirm_discard():
             return
+        shutdown_manager = getattr(self, "_choice_shutdown", None)
+        if self._planned_shutdown_active or (shutdown_manager is not None and shutdown_manager.active):
+            QMessageBox.information(self, "Обновление Choice", "Сначала отмени плановое завершение.")
+            return
         cmd = [str(runner), result["helper"], "--target", result["target"],
                "--staged", result["staged"], "--pid", str(os.getpid()),
                "--runner", str(runner), "--extras-dir", result["extras_dir"]]
@@ -5737,7 +5742,7 @@ class FriendlyLauncher(QMainWindow):
         ]
         self._save_settings()
         self._append_output("> Choice: обновление подготовлено, закрываю лаунчер")
-        self._tray_quit()
+        self._tray_quit(editor_confirmed=True)
 
     def _bulk_update_start(self) -> None:
         if self._planned_shutdown_active:
@@ -5816,23 +5821,23 @@ class FriendlyLauncher(QMainWindow):
         updates = result["updates"]
         errors = result["errors"]
         current = result["current"]
-        running = [script for script, _ in updates if self._is_same_script_running(script)]
         notes_blocked = [script for script, _ in updates
                          if Path(script).name.casefold() == "notes_app.py"
                          and (self._is_same_script_running(script) or choice_notes_running())]
-        blocked_editor = list(notes_blocked)
+        blocked_editor = set(notes_blocked)
         if self._editor_file_path and self.code_editor.document().isModified():
-            blocked_editor = [script for script, _ in updates
-                              if script == self._editor_file_path]
+            blocked_editor.update(script for script, _ in updates
+                                  if script == self._editor_file_path)
         ready = [(script, files) for script, files in updates
                  if script not in blocked_editor]
+        running = [script for script, _ in ready if self._is_same_script_running(script)]
         info = (f"Проверено скриптов: {len(updates) + len(current) + len(errors)}\n"
                 f"Актуальны (без скачивания кода): {len(current)}\n"
                 f"Найдены обновления: {len(updates)}\n"
                 f"Можно обновить: {len(ready)}")
         if blocked_editor:
             info += "\n\nПропущены: приложение работает или есть несохранённый редактор: " + ", ".join(
-                Path(path).name for path in blocked_editor)
+                Path(path).name for path in sorted(blocked_editor))
         if errors:
             info += "\n\nОшибки проверки:\n" + "\n".join(errors[:8])
         if not ready:
@@ -5889,6 +5894,9 @@ class FriendlyLauncher(QMainWindow):
                     failed.append(label + ": процесс не завершился, файлы не заменены")
                     continue
                 try:
+                    if (self._editor_file_path == script
+                            and self.code_editor.document().isModified()):
+                        raise RuntimeError("Редактор содержит несохранённые изменения")
                     if Path(script).name.casefold() == "notes_app.py":
                         if choice_notes_running():
                             raise RuntimeError("Закрой NP Notes через трей до обновления")
@@ -6050,7 +6058,7 @@ class FriendlyLauncher(QMainWindow):
             self._github_signal.progress.emit(1, 1, "Загружен " + Path(config["path"]).name)
             if operation == "pull":
                 payload = remote["content"]
-                ast.parse(payload.decode("utf-8-sig"), filename=script)
+                compile(payload.decode("utf-8-sig"), script, "exec", dont_inherit=True)
                 bundle = choice_fetch_github_bundle(
                     config, token, script, payload,
                     progress=lambda done, total, label: self._github_signal.progress.emit(done, total, label))
@@ -6068,7 +6076,7 @@ class FriendlyLauncher(QMainWindow):
             content = local_path.read_bytes()
             if len(content) > 8_000_000:
                 raise ValueError("Скрипт превышает лимит 8 МБ")
-            ast.parse(content.decode("utf-8-sig"), filename=script)
+            compile(content.decode("utf-8-sig"), script, "exec", dont_inherit=True)
             if hashlib.sha256(remote["content"]).digest() == hashlib.sha256(content).digest():
                 self._github_signal.finished.emit({"operation": "push", "unchanged": True,
                                                   "script": script}, None)
@@ -6144,6 +6152,10 @@ class FriendlyLauncher(QMainWindow):
                 self._github_show_result(
                     Path(script).name + ": обновление отменено; локальные файлы не изменены.",
                     "info")
+                return
+            if (self._editor_file_path == script and self.code_editor.document().isModified()):
+                self._github_show_result("Редактор содержит несохранённые изменения; обновление отменено.", "info")
+                QMessageBox.information(self, "GitHub", "Сохрани изменения в редакторе и повтори обновление.")
                 return
             if (Path(script).name.casefold() == "notes_app.py" and
                     (self._is_same_script_running(script) or choice_notes_running())):
@@ -6225,6 +6237,8 @@ class FriendlyLauncher(QMainWindow):
         try:
             import tempfile
             try:
+                if self._editor_file_path == script and self.code_editor.document().isModified():
+                    raise RuntimeError("Редактор содержит несохранённые изменения; файл не заменён")
                 if bundle:
                     if path.name.casefold() == "notes_app.py":
                         if choice_notes_running():

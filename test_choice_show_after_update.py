@@ -40,6 +40,7 @@ class ShowChoiceAfterUpdateTests(unittest.TestCase):
             staged = root / "Choice.next.pyw"
             target.write_text("print('old')\n", encoding="utf-8")
             staged.write_text("print('new')\n", encoding="utf-8")
+            (root / "pythonw.exe").write_bytes(b"mock runner")
             args = ["choice_self_update.py", "--target", str(target),
                     "--staged", str(staged), "--pid", "98765",
                     "--runner", str(root / "pythonw.exe")]
