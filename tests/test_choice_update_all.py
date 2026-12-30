@@ -87,8 +87,8 @@ class GitHubSelectiveDownloadTests(unittest.TestCase):
         script = Path(self.temp.name) / "notes_app.py"
         script.write_bytes(b"print('notes')\n")
         files = {"notes_app.py": script.read_bytes()}
-        with patch.object(choice, "choice_fetch_github_bundle_incremental",
-                          return_value=files) as fetch:
+        with patch.object(choice, "choice_notes_release_prepare",
+                          return_value=(files, {"checked": len(files), "downloaded": 0})) as fetch:
             result = choice.choice_bulk_prepare_update(
                 str(script), {**CONFIG, "path": "Other_dev/notes_app.py"}, "")
         self.assertIsNone(result)
@@ -101,8 +101,8 @@ class GitHubSelectiveDownloadTests(unittest.TestCase):
             "notes_app.py": script.read_bytes(),
             "noteapp/app/tray.py": b"TRAY=2\n",
         }
-        with patch.object(choice, "choice_fetch_github_bundle_incremental",
-                          return_value=files):
+        with patch.object(choice, "choice_notes_release_prepare",
+                          return_value=(files, {"checked": len(files), "downloaded": 0})):
             result = choice.choice_bulk_prepare_update(
                 str(script), {**CONFIG, "path": "Other_dev/notes_app.py"}, "")
         self.assertEqual(result, files)

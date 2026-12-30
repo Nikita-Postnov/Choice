@@ -1,7 +1,6 @@
 """Помощник замены Choice.pyw после завершения работающего лаунчера."""
 from __future__ import annotations
 import argparse
-import ast
 import base64
 import ctypes
 import hashlib
@@ -19,7 +18,7 @@ import uuid
 def validate_source(data: bytes) -> None:
     if not data or len(data) > 15_000_000:
         raise ValueError("Некорректный размер файла обновления")
-    ast.parse(data.decode("utf-8-sig"), filename="Choice.pyw")
+    compile(data.decode("utf-8-sig"), "Choice.pyw", "exec", dont_inherit=True)
 
 def wait_for_exit(pid: int, timeout: float = 30.0) -> bool:
     if pid <= 0 or pid == os.getpid():
@@ -139,7 +138,7 @@ def fetch_optional_module(name: str) -> bytes | None:
     blob_sha = hashlib.sha1(b"blob " + str(len(data)).encode("ascii") + b"\0" + data).hexdigest()
     if blob_sha != payload.get("sha"):
         raise ValueError("Контрольная сумма bootstrap-модуля не совпадает")
-    ast.parse(data.decode("utf-8-sig"), filename=name)
+    compile(data.decode("utf-8-sig"), name, "exec", dont_inherit=True)
     return data
 
 

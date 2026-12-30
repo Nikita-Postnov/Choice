@@ -33,6 +33,17 @@ class InterceptMenu(QMenu):
         type(self).instances.append(self)
 
     def exec(self, *args, **kwargs):
+        self.action_states = {}
+        self._retained = []
+        def snapshot(menu):
+            for action in menu.actions():
+                self._retained.append(action)
+                self.action_states[action.text()] = (action.isEnabled(), action.isChecked())
+                child = action.menu()
+                if child is not None:
+                    self._retained.append(child)
+                    snapshot(child)
+        snapshot(self)
         wanted = type(self).selected_text
         if wanted is None:
             return None
@@ -62,7 +73,7 @@ class HomeCardContextMenuTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        root = Path(self.temp.name)
+        root = Path(self.temp.name).resolve()
         self.one = root / "first.py"
         self.two = root / "second.pyw"
         self.one.write_text("pass\n", encoding="utf-8")
@@ -160,8 +171,7 @@ class HomeCardContextMenuTests(unittest.TestCase):
         self.window.proc_info = {1: {"script": str(self.one)}}
         self.window.processes = {1: Running()}
         menu = self.open_menu(self.one)
-        action = menu.find_actions("↓ Обновить скрипт с GitHub")[0]
-        self.assertTrue(action.isEnabled())
+        self.assertTrue(menu.action_states["↓ Обновить скрипт с GitHub"][0])
         with patch.object(self.window, "_github_start") as github:
             self.open_menu(self.one, "↓ Обновить скрипт с GitHub")
         github.assert_called_once_with("pull")
@@ -185,8 +195,8 @@ class HomeCardContextMenuTests(unittest.TestCase):
         self.open_menu(self.one, "Автозапуск")
         self.assertIn(str(self.one), self.window.settings.autostart_scripts)
         menu = self.open_menu(self.one)
-        self.assertTrue(menu.find_actions("Избранное")[0].isChecked())
-        self.assertTrue(menu.find_actions("Автозапуск")[0].isChecked())
+        self.assertTrue(menu.action_states["Избранное"][1])
+        self.assertTrue(menu.action_states["Автозапуск"][1])
 
     def test_github_pull_uses_existing_safe_handler(self):
         with patch.object(self.window, "_github_start") as github:

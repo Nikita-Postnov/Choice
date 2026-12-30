@@ -363,6 +363,9 @@ class ChoiceUiTests(unittest.TestCase):
         self.addCleanup(self.close_window)
         self.script=root/"notes_app.py"
         self.script.write_text("print('old')\n",encoding="utf-8")
+        notes = root / "Data" / "Notes"
+        notes.mkdir()
+        (notes / "fixture.json").write_text("{}", encoding="utf-8")
         self.window._editor_file_path=""
         self.window._github_token=""
 
@@ -385,7 +388,8 @@ class ChoiceUiTests(unittest.TestCase):
         output=[]
         self.window._github_signal.finished.connect(lambda value,error:output.append((value,error)))
         files={"notes_app.py":b"print('old')\n","noteapp/__init__.py":b""}
-        with patch.object(choice,"choice_fetch_github_bundle_incremental",return_value=files):
+        with (patch.object(choice,"choice_notes_release_prepare",return_value=(files, {"checked": 2, "downloaded": 1})),
+              patch.object(choice.QMessageBox, "question", return_value=QMessageBox.No)):
             self.window._github_worker("pull",str(self.script),CONFIG,"")
         self.assertEqual(output[0][0]["bundle"],files)
         self.assertFalse(output[0][0]["unchanged"])
@@ -398,6 +402,7 @@ class ChoiceUiTests(unittest.TestCase):
                 "unchanged":False,"data":files["notes_app.py"]}
         with (patch.object(choice.QMessageBox,"question",return_value=QMessageBox.Yes) as confirm,
               patch.object(choice.QMessageBox,"information"),
+              patch.object(choice, "choice_notes_running", return_value=False),
               patch.object(self.window,"_is_same_script_running",return_value=False)):
             self.window._github_finished(result,None)
         self.assertEqual(self.script.read_bytes(),files["notes_app.py"])

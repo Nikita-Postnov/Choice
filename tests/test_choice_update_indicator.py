@@ -55,14 +55,16 @@ class ChoiceUpdateIndicatorTests(unittest.TestCase):
         )
         self.assertEqual(choice.CHOICE_UPDATE_CHECK_INTERVAL_MS, 2 * 60 * 1000)
 
+    def status(self, available=False):
+        return {"available": available, "local_sha256": "a" * 64,
+                "remote_sha256": ("b" if available else "a") * 64,
+                "remote_blob_sha": "c" * 40, "changed_modules": ()}
+
     def test_current_version_status(self):
-        self.window._choice_update_check_finished({"available": False}, None)
+        self.window._choice_update_check_finished(self.status(), None)
         self.assertEqual(self.window.choice_update_indicator.text(), "● Актуальная версия")
-        self.assertIn(
-            "Обновление устанавливается только по нажатию",
-            self.window.choice_update_indicator.toolTip(),
-        )
-        self.assertIn("каждые 2 минуты", self.window.choice_update_indicator.toolTip())
+        self.assertIn("Локальный SHA-256", self.window.choice_update_indicator.toolTip())
+        self.assertIn("Обязательные модули: актуальны", self.window.choice_update_indicator.toolTip())
 
     def test_check_runs_in_background_without_duplicate_requests(self):
         with patch.object(choice.threading, "Thread") as worker:
@@ -76,7 +78,7 @@ class ChoiceUpdateIndicatorTests(unittest.TestCase):
         self.assertEqual(self.window.choice_update_indicator.text(), "● Проверка…")
 
     def test_repeated_check_does_not_flicker_or_lose_current_status(self):
-        self.window._choice_update_check_finished({"available": False}, None)
+        self.window._choice_update_check_finished(self.status(), None)
         with patch.object(choice.threading, "Thread"):
             self.window._choice_update_check()
         self.assertEqual(self.window.choice_update_indicator.text(), "● Актуальная версия")
@@ -102,7 +104,7 @@ class ChoiceUpdateIndicatorTests(unittest.TestCase):
         scheduled.assert_called_once_with(0, self.window._choice_update_check_if_stale)
 
     def test_new_version_status(self):
-        self.window._choice_update_check_finished({"available": True}, None)
+        self.window._choice_update_check_finished(self.status(True), None)
         self.assertEqual(self.window.choice_update_indicator.text(), "● Есть обновление")
 
     def test_error_does_not_claim_up_to_date(self):
@@ -116,22 +118,24 @@ class ChoiceUpdateIndicatorTests(unittest.TestCase):
         with (
             patch.object(choice, "app_folder", return_value=self.root),
             patch.object(choice, "choice_token_read", return_value="saved-token") as token,
-            patch.object(choice, "github_api_script", return_value={"content": b"new"}) as github,
+            patch.object(choice, "github_api_script", return_value={"content": b"pass # new\n", "sha": "b" * 40}) as github,
             patch.object(choice.QMessageBox, "information") as modal,
         ):
             self.window._choice_check_busy = True
             self.window._choice_update_check_worker()
         token.assert_called_once_with()
-        github.assert_called_once_with(choice.CHOICE_UPDATE_SOURCE, "saved-token")
+        self.assertEqual(github.call_count, 1 + len(choice.CHOICE_REQUIRED_MODULES))
+        github.assert_any_call(choice.CHOICE_UPDATE_SOURCE, "saved-token", fresh=True)
         modal.assert_not_called()
         self.assertEqual(self.window.choice_update_indicator.text(), "● Есть обновление")
 
     def test_check_same_content_reports_current(self):
-        (self.root / "Choice.pyw").write_bytes(b"same")
+        for name in ("Choice.pyw", *choice.CHOICE_REQUIRED_MODULES):
+            (self.root / name).write_bytes(b"pass\n")
         with (
             patch.object(choice, "app_folder", return_value=self.root),
             patch.object(choice, "choice_token_read", return_value=""),
-            patch.object(choice, "github_api_script", return_value={"content": b"same"}),
+            patch.object(choice, "github_api_script", return_value={"content": b"pass\n", "sha": "a" * 40}),
         ):
             self.window._choice_check_busy = True
             self.window._choice_update_check_worker()
@@ -153,7 +157,7 @@ class ChoiceUpdateIndicatorTests(unittest.TestCase):
     def test_background_check_cannot_override_manual_update(self):
         self.window._self_update_busy = True
         self.window._set_choice_update_indicator("updating")
-        self.window._choice_update_check_finished({"available": False}, None)
+        self.window._choice_update_check_finished(self.status(), None)
         self.assertEqual(self.window.choice_update_indicator.text(), "● Проверка обновления…")
 
     def test_manual_update_result_refreshes_status_and_button(self):
@@ -166,8 +170,18 @@ class ChoiceUpdateIndicatorTests(unittest.TestCase):
 
     def test_declined_update_keeps_available_status(self):
         self.window._self_update_busy = True
-        with patch.object(choice.QMessageBox, "question", return_value=QMessageBox.No):
-            self.window._self_update_finished({"unchanged": False}, None)
+        target = self.root / "Choice.pyw"
+        target.write_bytes(b"pass # old\n")
+        staged = self.root / "Choice.next.pyw"
+        staged.write_bytes(b"pass # new\n")
+        extras = self.root / "extras"
+        extras.mkdir()
+        for name in choice.CHOICE_REQUIRED_MODULES:
+            (extras / name).write_bytes(b"pass\n")
+        with patch.object(choice.QMessageBox, "question", return_value=QMessageBox.No), \
+             patch.object(choice, "app_folder", return_value=self.root):
+            self.window._self_update_finished({"unchanged": False, "target": str(target),
+                "staged": str(staged), "extras_dir": str(extras)}, None)
         self.assertEqual(self.window.choice_update_indicator.text(), "● Есть обновление")
 
 
