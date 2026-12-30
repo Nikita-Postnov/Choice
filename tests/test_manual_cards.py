@@ -34,7 +34,7 @@ class ManualChoiceCardsTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.path = Path(self.temp.name)
+        self.path = Path(self.temp.name).resolve()
         self.script = self.path / "card_script.pyw"
         self.script.write_text("x = 2\n", encoding="utf-8")
         self.other = self.path / "other.py"

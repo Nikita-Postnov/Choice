@@ -73,7 +73,7 @@ class HomeCardContextMenuTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        root = Path(self.temp.name)
+        root = Path(self.temp.name).resolve()
         self.one = root / "first.py"
         self.two = root / "second.pyw"
         self.one.write_text("pass\n", encoding="utf-8")

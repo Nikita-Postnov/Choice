@@ -42,7 +42,7 @@ class ChoiceOrganizerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
 
     def test_classifies_root_documents_without_touching_scripts_or_data(self):
         (self.root / "Nicholas_notes.docx").write_text("Описание", encoding="utf-8")

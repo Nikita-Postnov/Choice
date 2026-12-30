@@ -9,7 +9,7 @@ from choice_maintenance import candidates, remove_selected
 class SafeCleanupTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.logs = self.root / "Data" / "Logs"
         self.logs.mkdir(parents=True)
         self.old = time.time() - 12 * 86400
